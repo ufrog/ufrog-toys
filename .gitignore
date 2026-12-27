@@ -6,6 +6,7 @@ HG/hg_d2.xml
 HG/hg_state.txt
 HG/hg_*.png
 HG/hg_capture.ps1
+TOPMOST/stop.flag
 Hub/*.png
 
 # 本地私有 / 临时文件

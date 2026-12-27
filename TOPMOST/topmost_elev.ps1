@@ -10,12 +10,15 @@ function Note($m) { $s = (Get-Date -Format 'HH:mm:ss') + ' ' + $m; $s | Add-Cont
 if ($Action -eq 'stop') { $target = Join-Path $BASE 'topmost_stop.ps1' } else { $target = Join-Path $BASE 'topmost.ps1' }
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-  if ($Action -eq 'stop') { & $target } else { & $target }
+  Note ('elev ' + $Action + ' already admin, run directly')
+  & $target
   exit
 }
 $argline = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $target + '"'
 try {
+  Note ('elev ' + $Action + ' requesting UAC')
   Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -ArgumentList $argline
+  Note ('elev ' + $Action + ' launched')
 } catch {
   Note ('elevate failed (' + $Action + '): ' + $_.Exception.Message)
   exit 1

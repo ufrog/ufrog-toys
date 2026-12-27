@@ -144,6 +144,7 @@ try {
           stopArgs = (Expand-Arr $sp.args $d.FullName)
           match = $(if ($c.match) { [string]$c.match } else { '' })
           log = (Expand-Str ([string]$c.log) $d.FullName)
+          elevated = [bool]$c.elevated
           running = $false
           pending = ''
           pendAt = $null
@@ -187,6 +188,7 @@ try {
       if ($a) { Start-Process -FilePath $f.startCmd -ArgumentList $a -WorkingDirectory $f.dir -WindowStyle Hidden }
       else { Start-Process -FilePath $f.startCmd -WorkingDirectory $f.dir -WindowStyle Hidden }
       Log ('start ' + $f.id)
+      if ($f.elevated) { try { $ni.ShowBalloonTip(4000, $UI.title, $UI.uacHint, [System.Windows.Forms.ToolTipIcon]::Info) } catch {} }
     } catch {
       $f.pending = ''; $f.pendAt = $null
       Log ('start failed ' + $f.id + ': ' + $_.Exception.Message)
@@ -367,8 +369,23 @@ try {
         param($sender, $e)
         Invoke-Toggle $sender.Tag
       })
-      $bOpen.Add_Click({ param($sender, $e) Start-Process explorer.exe -ArgumentList ('"' + $sender.Tag.dir + '"') })
-      $bLog.Add_Click({ param($sender, $e) $script:selected = $sender.Tag; Update-Log })
+      $bOpen.Add_Click({
+        param($sender, $e)
+        $d2 = $sender.Tag.dir
+        try { Start-Process -FilePath 'explorer.exe' -ArgumentList ('"' + $d2 + '"') }
+        catch { try { Invoke-Item -LiteralPath $d2 } catch { Log ('open dir failed: ' + $_.Exception.Message) } }
+      })
+      $bLog.Add_Click({
+        param($sender, $e)
+        $script:selected = $sender.Tag
+        Update-Log
+        $lg = $sender.Tag.log
+        if ($lg -and (Test-Path -LiteralPath $lg)) {
+          try { Start-Process -FilePath 'notepad.exe' -ArgumentList ('"' + $lg + '"') } catch {}
+        } else {
+          [System.Windows.Forms.MessageBox]::Show($UI.noLog)
+        }
+      })
       $row.Controls.AddRange(@($bToggle, $bOpen, $bLog))
 
       $card.Controls.AddRange(@($nameLbl, $groupLbl, $descLbl, $dot, $badge, $row))
@@ -572,7 +589,7 @@ try {
       if ($f.running -eq $want) {
         $f.pending = ''; $f.pendAt = $null
         Log ('confirmed ' + $f.id + ' running=' + $f.running + ' in ' + [Math]::Round($elapsed, 1) + 's')
-      } elseif ($elapsed -ge 12) {
+      } elseif ($elapsed -ge $(if ($f.elevated) { 40 } else { 12 })) {
         $f.pending = ''; $f.pendAt = $null
         Log ('timeout ' + $f.id + ' running=' + $f.running)
       } else { $busy = $true }

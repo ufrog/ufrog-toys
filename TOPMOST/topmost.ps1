@@ -1,17 +1,30 @@
 # Keep the HongGuo window always on top (ASCII + CRLF only).
 # Polls every second and pins matching Androws windows with
 # SetWindowPos(HWND_TOPMOST); never activates, moves or resizes them.
+# Runs elevated: the stop request is a flag file written by topmost_stop.ps1,
+# so stopping needs no second UAC prompt.
 $BASE = $PSScriptRoot
 . (Join-Path $BASE 'toplib.ps1')
 $LOG = Join-Path $BASE 'topmost.log'
+$STOP = Join-Path $BASE 'stop.flag'
 $POLL_MS = 1000
 $script:lastHb = Get-Date
 $script:failAt = $null
 function Note($m) { $s = (Get-Date -Format 'HH:mm:ss') + ' ' + $m; $s | Add-Content -LiteralPath $LOG -Encoding utf8; Write-Host $s }
+if (Test-Path -LiteralPath $STOP) { Remove-Item -LiteralPath $STOP -Force }
 $pinned = @{}
 Note 'started topmost loop'
 while ($true) {
   try {
+    if (Test-Path -LiteralPath $STOP) {
+      Remove-Item -LiteralPath $STOP -Force
+      foreach ($h in @($pinned.Keys)) {
+        if ([WinTop]::ClearTop([long]$h)) { Note ('CLEAR ' + [WinTop]::Hx($h)) }
+      }
+      $pinned.Clear()
+      Note 'stopped by flag'
+      break
+    }
     $wins = @(Get-RedWindows)
     foreach ($h in $wins) {
       $was = $pinned.ContainsKey($h)
@@ -23,7 +36,7 @@ while ($true) {
           $now = Get-Date
           if ($null -eq $script:failAt -or ($now - $script:failAt).TotalSeconds -ge 30) {
             $script:failAt = $now
-            Note ('PIN-FAIL ' + [WinTop]::Hx($h) + ' ' + [WinTop]::Title($h))
+            Note ('PIN-FAIL ' + [WinTop]::Hx($h) + ' ' + [WinTop]::Title($h) + ' err=' + [WinTop]::LastErr())
           }
         }
       } elseif (-not $was) {
