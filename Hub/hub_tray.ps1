@@ -143,6 +143,7 @@ try {
           stopCmd = $ecmd
           stopArgs = (Expand-Arr $sp.args $d.FullName)
           match = $(if ($c.match) { [string]$c.match } else { '' })
+          pidFile = $(if ($c.pidFile) { Expand-Str ([string]$c.pidFile) $d.FullName } else { '' })
           log = (Expand-Str ([string]$c.log) $d.FullName)
           elevated = [bool]$c.elevated
           running = $false
@@ -161,6 +162,20 @@ try {
     try { $procs = @(Get-CimInstance Win32_Process | Select-Object ProcessId, CommandLine) } catch { return }
     foreach ($f in $script:features) {
       $f.running = $false; $f.pid = $null
+      if ($f.pidFile) {
+        # Elevated workers hide their command line from a normal-integrity Hub,
+        # so such features announce themselves via a pid file.
+        try {
+          if (Test-Path -LiteralPath $f.pidFile) {
+            $raw = (Get-Content -LiteralPath $f.pidFile -Raw -ErrorAction SilentlyContinue)
+            $n = 0
+            if ($raw -and [int]::TryParse($raw.Trim(), [ref]$n) -and $n -gt 0) {
+              try { $null = Get-Process -Id $n -ErrorAction Stop; $f.running = $true; $f.pid = $n } catch {}
+            }
+          }
+        } catch {}
+        if ($f.running) { continue }
+      }
       if (-not $f.match) { continue }
       try {
         $re = New-Object System.Text.RegularExpressions.Regex($f.match)

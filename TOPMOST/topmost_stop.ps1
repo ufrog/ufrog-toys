@@ -4,13 +4,25 @@
 $BASE = $PSScriptRoot
 $LOG = Join-Path $BASE 'topmost.log'
 $STOP = Join-Path $BASE 'stop.flag'
+$PIDFILE = Join-Path $BASE 'topmost.pid'
 Set-Content -LiteralPath $STOP -Value 'stop' -Encoding Ascii
-$pat = '-File\s+[^\r\n]*topmost\.ps1|&\s+[^\r\n]*topmost\.ps1'
 $gone = $false
-for ($i = 0; $i -lt 24; $i++) {
+for ($i = 0; $i -lt 32; $i++) {
   Start-Sleep -Milliseconds 250
-  $p = Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -match $pat -and $_.CommandLine -notmatch 'topmost_stop' }
-  if (-not $p) { $gone = $true; break }
+  $alive = $false
+  if (Test-Path -LiteralPath $PIDFILE) {
+    $raw = ''
+    try { $raw = (Get-Content -LiteralPath $PIDFILE -Raw -ErrorAction SilentlyContinue) } catch {}
+    $n = 0
+    if ($raw -and [int]::TryParse($raw.Trim(), [ref]$n) -and $n -gt 0) {
+      try { $null = Get-Process -Id $n -ErrorAction Stop; $alive = $true } catch {}
+    }
+  }
+  if (-not $alive) { $gone = $true; break }
+}
+if ($gone) {
+  try { if (Test-Path -LiteralPath $PIDFILE) { Remove-Item -LiteralPath $PIDFILE -Force } } catch {}
+  try { if (Test-Path -LiteralPath $STOP) { Remove-Item -LiteralPath $STOP -Force } } catch {}
 }
 $line = (Get-Date -Format 'HH:mm:ss') + ' stop ' + $(if ($gone) { 'ok' } else { 'pending (worker still alive)' })
 $line | Add-Content -LiteralPath $LOG -Encoding utf8

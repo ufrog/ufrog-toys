@@ -4,6 +4,7 @@
   "desc": "红果窗口始终显示在最前面，不被遮挡（启动需管理员确认）",
   "group": "窗口",
   "elevated": true,
+  "pidFile": "${dir}\\topmost.pid",
   "start": {
     "cmd": "powershell.exe",
     "args": [

@@ -7,13 +7,16 @@ $BASE = $PSScriptRoot
 . (Join-Path $BASE 'toplib.ps1')
 $LOG = Join-Path $BASE 'topmost.log'
 $STOP = Join-Path $BASE 'stop.flag'
+$PIDFILE = Join-Path $BASE 'topmost.pid'
 $POLL_MS = 1000
 $script:lastHb = Get-Date
 $script:failAt = $null
 function Note($m) { $s = (Get-Date -Format 'HH:mm:ss') + ' ' + $m; $s | Add-Content -LiteralPath $LOG -Encoding utf8; Write-Host $s }
 if (Test-Path -LiteralPath $STOP) { Remove-Item -LiteralPath $STOP -Force }
 $pinned = @{}
+try { Set-Content -LiteralPath $PIDFILE -Value $PID -Encoding Ascii } catch {}
 Note 'started topmost loop'
+try {
 while ($true) {
   try {
     if (Test-Path -LiteralPath $STOP) {
@@ -58,4 +61,7 @@ while ($true) {
     Note ('ERR @' + $_.InvocationInfo.ScriptLineNumber + ' ' + $_.Exception.Message)
   }
   Start-Sleep -Milliseconds $POLL_MS
+}
+} finally {
+  try { if (Test-Path -LiteralPath $PIDFILE) { Remove-Item -LiteralPath $PIDFILE -Force } } catch {}
 }
