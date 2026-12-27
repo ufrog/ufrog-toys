@@ -1,0 +1,16 @@
+{
+  "id": "topmost",
+  "name": "红果置顶",
+  "desc": "红果窗口始终显示在最前面，不被其他窗口遮挡",
+  "group": "窗口",
+  "start": {
+    "cmd": "powershell.exe",
+    "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${dir}\\topmost_elev.ps1", "start"]
+  },
+  "stop": {
+    "cmd": "powershell.exe",
+    "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${dir}\\topmost_elev.ps1", "stop"]
+  },
+  "match": "-File[^\\r\\n]*topmost\\.ps1|&[^\\r\\n]*topmost\\.ps1",
+  "log": "${dir}\\topmost.log"
+}

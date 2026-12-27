@@ -42,6 +42,14 @@ ufrog-toys/
 │  ├─ hg_stop.ps1 / hg_stop.bat
 │  ├─ hg_start.bat
 │  └─ launch.vbs
+├─ TOPMOST/                  # 内置功能：红果置顶
+│  ├─ feature.json
+│  ├─ toplib.ps1             # Win32 窗口查找 / 置顶辅助
+│  ├─ topmost.ps1            # 置顶循环
+│  ├─ topmost_elev.ps1       # 提权包装（UAC）
+│  ├─ topmost_stop.ps1
+│  ├─ topmost_start.bat / topmost_stop.bat
+│  └─ launch.vbs
 ├─ LICENSE
 └─ .gitignore
 ```
@@ -105,6 +113,15 @@ ufrog-toys/
   - UI 树仅每 8 轮兜底一次。
 - 命中后通过 `adb shell input -d <display> swipe` 垂直上滑，冷却 6 秒、每分钟最多 3 次，避免过渡帧被连续划走。
 - 日志写在 `HG\hg_skip.log`，`SWIPE <来源> ...` 为实际滑动记录，`HB ...` 为每 60 秒心跳（含判定指标，便于调阈值）。
+
+## 内置功能：红果置顶（`TOPMOST/`）
+
+让 Androws 里的红果窗口始终显示在其他窗口之上，切去别的窗口时不会被盖住。
+
+- 每隔 1 秒枚举窗口，匹配 `Androws` 进程、标题含「红果」的可见窗口，调用 `SetWindowPos(HWND_TOPMOST)` 置顶；不改窗口位置大小、不抢焦点。
+- 窗口被关掉或重建会自动重新发现并重新置顶；停止功能时会取消置顶。
+- **会弹一次 UAC**：Androws 以管理员身份运行，Windows 的 UIPI 机制不允许普通权限进程修改高权限窗口的层级，所以点「启动 / 停止」时由 `topmost_elev.ps1` 请求提权，在 UAC 弹窗点「是」即可。
+- 日志写在 `TOPMOST\topmost.log`：`PIN 0x... <标题>` 为置顶记录，`HB pinned=N found=M` 为每 60 秒心跳。
 
 ## 常见问题
 
