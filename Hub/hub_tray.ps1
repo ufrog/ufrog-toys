@@ -1,0 +1,624 @@
+# uFrog Toys - Windows Tray UI (PowerShell 5.1 + WinForms, pure ASCII + CRLF only)
+# Layout follows the 480x560 logical spec: header 68, card padding 16.
+# Process is DPI-aware; geometry scales with system DPI while font sizes stay in points.
+# All containers use explicit sizes + Dock (no AutoSize on Dock-based containers).
+param([switch]$TrayOnly, [switch]$SelfShot)
+$ErrorActionPreference = 'Stop'
+
+# Must run before WinForms creates any control, otherwise Windows bitmap-scales
+# the whole form on high-DPI displays and clips CJK text.
+if (-not ('HubDpi' -as [type])) {
+  Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class HubDpi {
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern uint GetDpiForSystem();
+  [DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
+}
+'@
+}
+[void][HubDpi]::SetProcessDPIAware()
+# Give the tray app its own taskbar identity, otherwise Windows shows the host
+# powershell.exe icon on the taskbar button instead of our embedded form icon.
+try { [void][HubDpi]::SetCurrentProcessExplicitAppUserModelID('Ufrog.Toys') } catch {}
+$script:scale = 1.0
+try { $script:scale = [Math]::Max(1.0, [HubDpi]::GetDpiForSystem() / 96.0) } catch {
+  $lp = (Get-ItemProperty 'HKCU:\Control Panel\Desktop' -Name LogPixels -ErrorAction SilentlyContinue).LogPixels
+  if ($lp) { $script:scale = [Math]::Max(1.0, [double]$lp / 96.0) }
+}
+
+$BASE = $PSScriptRoot
+$ROOT = Split-Path -Parent $BASE
+$ERRLOG = Join-Path $BASE 'hub_tray.log'
+$UIFILE = Join-Path $BASE 'hub_ui.json'
+
+function Log([string]$m) {
+  $s = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $m + ' scale=' + $script:scale
+  Add-Content -Path $ERRLOG -Value $s -Encoding utf8
+}
+
+$script:mutex = New-Object System.Threading.Mutex($false, 'Local\UFrogToysTray')
+if (-not $script:mutex.WaitOne(0, $false)) { exit 0 }
+
+try {
+  Add-Type -AssemblyName System.Windows.Forms
+  Add-Type -AssemblyName System.Drawing
+  [System.Windows.Forms.Application]::EnableVisualStyles()
+  [System.Windows.Forms.Application]::SetCompatibleTextRenderingDefault($false)
+
+  $UI = Get-Content -Raw -Encoding UTF8 -LiteralPath $UIFILE | ConvertFrom-Json
+
+  function Px([int]$v) { return [int][Math]::Round($v * $script:scale) }
+  function Col([string]$hex) {
+    return [System.Drawing.Color]::FromArgb(
+      [Convert]::ToInt32($hex.Substring(1, 2), 16),
+      [Convert]::ToInt32($hex.Substring(3, 2), 16),
+      [Convert]::ToInt32($hex.Substring(5, 2), 16))
+  }
+  $bg = Col '#F7F8FC'
+  $cardBg = Col '#FFFFFF'
+  $line = Col '#E5E7EB'
+  $lineBtn = Col '#DADCE0'
+  $text = Col '#202124'
+  $sub = Col '#5F6368'
+  $bodyText = Col '#3C4043'
+  $ok = Col '#1E8E3E'
+  $off = Col '#9AA0A6'
+  $accent = Col '#1A73E8'
+  $tagBg = Col '#EEF2F9'
+  $disBg = Col '#F1F3F4'
+  $logBg = Col '#14191F'
+  $logFg = Col '#D7DEE8'
+
+  # Font sizes are in points; WinForms scales them with DPI automatically.
+  $f10b = New-Object System.Drawing.Font('Microsoft YaHei UI', 13, [System.Drawing.FontStyle]::Bold)
+  $f9 = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5)
+  $f85 = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
+  $f11b = New-Object System.Drawing.Font('Microsoft YaHei UI', 11.5, [System.Drawing.FontStyle]::Bold)
+  $f95b = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5, [System.Drawing.FontStyle]::Bold)
+  $flog = New-Object System.Drawing.Font('Consolas', 9.5)
+
+  function Pt([int]$x, [int]$y) { return (New-Object System.Drawing.Point($x, $y)) }
+  function Sz([int]$w, [int]$h) { return (New-Object System.Drawing.Size($w, $h)) }
+  function Pad([int]$l, [int]$t, [int]$r, [int]$b) {
+    return (New-Object System.Windows.Forms.Padding($l, $t, $r, $b))
+  }
+  function Set-Round($c, [int]$r) {
+    $d = [Math]::Min($c.Width, $c.Height)
+    if ($r * 2 -gt $d) { $r = [int][Math]::Floor($d / 2) }
+    $p = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $p.AddArc(0, 0, $r * 2, $r * 2, 180, 90)
+    $p.AddArc($c.Width - $r * 2, 0, $r * 2, $r * 2, 270, 90)
+    $p.AddArc($c.Width - $r * 2, $c.Height - $r * 2, $r * 2, $r * 2, 0, 90)
+    $p.AddArc(0, $c.Height - $r * 2, $r * 2, $r * 2, 90, 90)
+    $p.CloseFigure()
+    $c.Region = New-Object System.Drawing.Region($p)
+  }
+
+  function Expand-Str([string]$s, [string]$dir) {
+    if ($null -eq $s) { return '' }
+    return $s.Replace('${dir}', $dir).Replace('${root}', $ROOT)
+  }
+  function Expand-Arr($a, [string]$dir) {
+    $r = @()
+    if ($null -eq $a) { return $r }
+    foreach ($x in @($a)) { $r += (Expand-Str ([string]$x) $dir) }
+    return $r
+  }
+  function Quote-Arg([string]$a) {
+    if ([string]::IsNullOrEmpty($a)) { return '""' }
+    if ($a.StartsWith('"') -and $a.EndsWith('"')) { return $a }
+    if ($a -match '\s') { return '"' + $a + '"' }
+    return $a
+  }
+  function Arg-Str($arr) {
+    $r = @()
+    if ($null -eq $arr) { return '' }
+    foreach ($x in @($arr)) { $r += (Quote-Arg ([string]$x)) }
+    return ($r -join ' ')
+  }
+
+  function Discover {
+    $list = @()
+    foreach ($d in (Get-ChildItem -LiteralPath $ROOT -Directory -Force)) {
+      if ($d.Name -eq (Split-Path -Leaf $BASE) -or $d.Name.StartsWith('.')) { continue }
+      $file = Join-Path $d.FullName 'feature.json'
+      if (-not (Test-Path -LiteralPath $file)) { continue }
+      try {
+        $c = Get-Content -Raw -Encoding UTF8 -LiteralPath $file | ConvertFrom-Json
+        $st = $c.start; $sp = $c.stop
+        $scmd = Expand-Str ([string]$st.cmd) $d.FullName
+        $ecmd = Expand-Str ([string]$sp.cmd) $d.FullName
+        if ([string]::IsNullOrWhiteSpace($scmd)) { $scmd = 'powershell.exe' }
+        if ([string]::IsNullOrWhiteSpace($ecmd)) { $ecmd = 'powershell.exe' }
+        $list += [pscustomobject]@{
+          id = $(if ($c.id) { [string]$c.id } else { $d.Name })
+          name = $(if ($c.name) { [string]$c.name } else { $d.Name })
+          desc = $(if ($c.desc) { [string]$c.desc } else { '' })
+          group = $(if ($c.group) { [string]$c.group } else { $UI.other })
+          dir = $d.FullName
+          startCmd = $scmd
+          startArgs = (Expand-Arr $st.args $d.FullName)
+          stopCmd = $ecmd
+          stopArgs = (Expand-Arr $sp.args $d.FullName)
+          match = $(if ($c.match) { [string]$c.match } else { '' })
+          log = (Expand-Str ([string]$c.log) $d.FullName)
+          running = $false
+          pending = ''
+          pendAt = $null
+          pid = $null
+          ui = $null
+        }
+      } catch { Log ('bad feature.json ' + $file + ': ' + $_.Exception.Message) }
+    }
+    return @($list | Sort-Object { $_.name })
+  }
+
+  function Update-Status {
+    $procs = @()
+    try { $procs = @(Get-CimInstance Win32_Process | Select-Object ProcessId, CommandLine) } catch { return }
+    foreach ($f in $script:features) {
+      $f.running = $false; $f.pid = $null
+      if (-not $f.match) { continue }
+      try {
+        $re = New-Object System.Text.RegularExpressions.Regex($f.match)
+        foreach ($p in $procs) {
+          if ($p.CommandLine -and $re.IsMatch($p.CommandLine)) {
+            $f.running = $true; $f.pid = [int]$p.ProcessId; break
+          }
+        }
+      } catch {}
+    }
+  }
+
+  function Get-Tail([string]$file, [int]$n) {
+    if ([string]::IsNullOrWhiteSpace($file) -or -not (Test-Path -LiteralPath $file)) { return $UI.noLog }
+    try {
+      $lines = @(Get-Content -LiteralPath $file -Encoding UTF8 -Tail $n)
+      if ($lines.Count -eq 0) { return $UI.noLog }
+      return ($lines -join "`r`n")
+    } catch { return $_.Exception.Message }
+  }
+
+  function Do-Start($f) {
+    try {
+      $a = Arg-Str $f.startArgs
+      if ($a) { Start-Process -FilePath $f.startCmd -ArgumentList $a -WorkingDirectory $f.dir -WindowStyle Hidden }
+      else { Start-Process -FilePath $f.startCmd -WorkingDirectory $f.dir -WindowStyle Hidden }
+      Log ('start ' + $f.id)
+    } catch {
+      $f.pending = ''; $f.pendAt = $null
+      Log ('start failed ' + $f.id + ': ' + $_.Exception.Message)
+      [System.Windows.Forms.MessageBox]::Show($UI.errStart + ': ' + $_.Exception.Message)
+    }
+  }
+  function Do-Stop($f) {
+    try {
+      # Fire-and-forget: the UI stays responsive and polls until the process is gone.
+      $a = Arg-Str $f.stopArgs
+      if ($a) { Start-Process -FilePath $f.stopCmd -ArgumentList $a -WorkingDirectory $f.dir -WindowStyle Hidden }
+      else { Start-Process -FilePath $f.stopCmd -WorkingDirectory $f.dir -WindowStyle Hidden }
+      Log ('stop ' + $f.id)
+    } catch {
+      $f.pending = ''; $f.pendAt = $null
+      Log ('stop failed ' + $f.id + ': ' + $_.Exception.Message)
+      [System.Windows.Forms.MessageBox]::Show($UI.errStop + ': ' + $_.Exception.Message)
+    }
+  }
+  function Invoke-Toggle($f) {
+    if ($f.pending) { return }
+    Update-Status
+    if ($f.running) {
+      $f.pending = 'stop'; $f.pendAt = Get-Date
+      Update-Cards
+      Do-Stop $f
+    } else {
+      $f.pending = 'start'; $f.pendAt = Get-Date
+      Update-Cards
+      Do-Start $f
+    }
+    if ($script:fast) { try { $script:fast.Start() } catch {} }
+  }
+
+  function New-TrayIcon {
+    $bmp = New-Object System.Drawing.Bitmap(32, 32)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $g.Clear([System.Drawing.Color]::Transparent)
+    $blue = New-Object System.Drawing.SolidBrush($accent)
+    $white = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::White)
+    $g.FillEllipse($blue, 2, 2, 28, 28)
+    $g.FillRectangle($white, 9, 9, 14, 3)
+    $g.FillRectangle($white, 9, 15, 14, 3)
+    $g.FillRectangle($white, 9, 21, 9, 3)
+    $g.Dispose(); $blue.Dispose(); $white.Dispose()
+    $script:bmpRef = $bmp
+    $script:iconRef = [System.Drawing.Icon]::FromHandle($bmp.GetHicon())
+    return $script:iconRef
+  }
+  $iconPath = Join-Path $BASE 'hub.ico'
+  function Get-AppIcon {
+    if (Test-Path -LiteralPath $iconPath) {
+      try { return (New-Object System.Drawing.Icon($iconPath)) } catch {}
+    }
+    return (New-TrayIcon)
+  }
+
+  # ---- Window shell ----
+  $form = New-Object System.Windows.Forms.Form
+  $form.Text = $UI.title
+  $form.Icon = Get-AppIcon
+  $form.ShowIcon = $true
+  $form.Width = (Px 480); $form.Height = (Px 560)
+  $form.MinimumSize = Sz (Px 440) (Px 460)
+  $form.StartPosition = 'CenterScreen'
+  $form.BackColor = $bg
+  $form.Font = $f9
+  $form.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::None
+  $form.ShowInTaskbar = $true
+
+  $header = New-Object System.Windows.Forms.Panel
+  $header.BackColor = $cardBg
+
+  $logo = New-Object System.Windows.Forms.Panel
+  $logo.Size = Sz (Px 32) (Px 32); $logo.Location = (Pt (Px 18) (Px 18))
+  $logo.BackColor = $accent
+  Set-Round $logo (Px 9)
+  foreach ($spec in @(@(8, 9, 16), @(8, 15, 16), @(8, 21, 10))) {
+    $bar = New-Object System.Windows.Forms.Panel
+    $bar.Size = Sz (Px $spec[2]) (Px 3); $bar.Location = (Pt (Px $spec[0]) (Px $spec[1]))
+    $bar.BackColor = $cardBg
+    $logo.Controls.Add($bar)
+  }
+
+  $titleLbl = New-Object System.Windows.Forms.Label
+  $titleLbl.Text = $UI.title; $titleLbl.Font = $f10b; $titleLbl.ForeColor = $text
+  $titleLbl.Location = (Pt (Px 60) (Px 14)); $titleLbl.AutoSize = $true
+
+  $subLbl = New-Object System.Windows.Forms.Label
+  $subLbl.Text = $UI.subtitle; $subLbl.Font = $f85; $subLbl.ForeColor = $sub
+  $subLbl.Location = (Pt (Px 60) (Px 40)); $subLbl.AutoSize = $true
+
+  $btnRefresh = New-Object System.Windows.Forms.Button
+  $btnRefresh.Text = $UI.refresh; $btnRefresh.Size = Sz (Px 58) (Px 28)
+  $btnRefresh.FlatStyle = 'Flat'; $btnRefresh.Font = $f9; $btnRefresh.ForeColor = $bodyText
+  $btnRefresh.BackColor = $cardBg; $btnRefresh.FlatAppearance.BorderColor = $lineBtn
+  $btnRefresh.FlatAppearance.BorderSize = 1
+  Set-Round $btnRefresh (Px 7)
+
+  $chkStartup = New-Object System.Windows.Forms.CheckBox
+  $chkStartup.Text = $UI.startup; $chkStartup.AutoSize = $true
+  $chkStartup.Font = $f9; $chkStartup.ForeColor = $bodyText
+  $header.Controls.AddRange(@($logo, $titleLbl, $subLbl, $btnRefresh, $chkStartup))
+  $form.Controls.Add($header)
+
+  $divider = New-Object System.Windows.Forms.Panel
+  $divider.Height = 1; $divider.BackColor = $line
+  $form.Controls.Add($divider)
+
+  $body = New-Object System.Windows.Forms.Panel
+  $body.BackColor = $bg
+
+  $logLabel = New-Object System.Windows.Forms.Label
+  $logLabel.ForeColor = $sub; $logLabel.Font = $f85
+  $logBox = New-Object System.Windows.Forms.TextBox
+  $logBox.Multiline = $true; $logBox.ReadOnly = $true
+  $logBox.BackColor = $logBg; $logBox.ForeColor = $logFg; $logBox.Font = $flog
+  $logBox.BorderStyle = 'None'; $logBox.ScrollBars = 'Both'
+  $logBox.Padding = Pad (Px 12) (Px 12) (Px 12) (Px 12)
+
+  $body.Controls.AddRange(@($logLabel, $logBox))
+  $form.Controls.Add($body)
+
+  function New-ActBtn([string]$caption, [int]$btnW, [bool]$primary, $tagObj) {
+    $b = New-Object System.Windows.Forms.Button
+    $b.Text = $caption; $b.Size = Sz (Px $btnW) (Px 32)
+    $b.Margin = Pad 0 0 (Px 8) 0
+    $b.FlatStyle = 'Flat'; $b.Font = $f95b
+    $b.FlatAppearance.BorderSize = 0
+    $b.Tag = $tagObj
+    Set-Round $b (Px 8)
+    return $b
+  }
+
+  function Build-Cards {
+    foreach ($c in @($script:cardRefs)) {
+      try { $body.Controls.Remove($c); $c.Dispose() } catch {}
+    }
+    $script:cardRefs = @()
+    $script:features = @(Discover)
+    foreach ($f in $script:features) {
+      $card = New-Object System.Windows.Forms.Panel
+      $card.Size = Sz (Px 440) (Px 148)
+      $card.BorderStyle = 'FixedSingle'; $card.BackColor = $cardBg
+
+      $nameLbl = New-Object System.Windows.Forms.Label
+      $nameLbl.Text = $f.name; $nameLbl.Font = $f11b; $nameLbl.ForeColor = $text
+      $nameLbl.Location = (Pt (Px 16) (Px 12)); $nameLbl.Size = Sz (Px 280) (Px 24)
+      $nameLbl.AutoSize = $false
+
+      $groupLbl = New-Object System.Windows.Forms.Label
+      $groupLbl.Text = $f.group; $groupLbl.Font = $f85; $groupLbl.ForeColor = $sub
+      $groupLbl.Size = Sz (Px 64) (Px 24); $groupLbl.AutoSize = $false
+      $groupLbl.BackColor = $tagBg
+      $groupLbl.Padding = Pad (Px 6) (Px 3) (Px 6) (Px 3)
+      $groupLbl.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
+
+      $descLbl = New-Object System.Windows.Forms.Label
+      $descLbl.Text = $f.desc; $descLbl.Font = $f9; $descLbl.ForeColor = $sub
+      $descLbl.Location = (Pt (Px 16) (Px 42)); $descLbl.Size = Sz (Px 408) (Px 20)
+      $descLbl.AutoEllipsis = $true
+
+      $dot = New-Object System.Windows.Forms.Panel
+      $dot.Size = Sz (Px 8) (Px 8); $dot.Location = (Pt (Px 16) (Px 75)); $dot.BackColor = $off
+      Set-Round $dot (Px 4)
+      $badge = New-Object System.Windows.Forms.Label
+      $badge.Font = $f9; $badge.AutoSize = $true
+      $badge.Location = (Pt (Px 30) (Px 70)); $badge.Text = $UI.stopped; $badge.ForeColor = $off
+
+      $row = New-Object System.Windows.Forms.FlowLayoutPanel
+      $row.Location = (Pt (Px 16) (Px 98)); $row.Size = Sz (Px 408) (Px 34)
+      $row.WrapContents = $false; $row.AutoScroll = $false; $row.Padding = Pad 0 0 0 0
+      $bToggle = New-ActBtn $UI.start 96 $true $f
+      $bOpen = New-ActBtn $UI.openDir 88 $false $f
+      $bLog = New-ActBtn $UI.log 64 $false $f
+      $bToggle.Add_Click({
+        param($sender, $e)
+        Invoke-Toggle $sender.Tag
+      })
+      $bOpen.Add_Click({ param($sender, $e) Start-Process explorer.exe -ArgumentList ('"' + $sender.Tag.dir + '"') })
+      $bLog.Add_Click({ param($sender, $e) $script:selected = $sender.Tag; Update-Log })
+      $row.Controls.AddRange(@($bToggle, $bOpen, $bLog))
+
+      $card.Controls.AddRange(@($nameLbl, $groupLbl, $descLbl, $dot, $badge, $row))
+      $body.Controls.Add($card)
+      $script:cardRefs += $card
+      $f.ui = @{ card = $card; name = $nameLbl; group = $groupLbl; desc = $descLbl; row = $row; dot = $dot; badge = $badge; toggleBtn = $bToggle }
+    }
+    Layout-All
+    if ($script:features.Count -gt 0 -and -not $script:selected) { $script:selected = $script:features[0] }
+    Update-Cards
+    Update-Log
+  }
+
+  function Layout-Cards {
+    $n = $script:features.Count
+    if ($n -eq 0) { return }
+    $gap = Px 12
+    $cardH = Px 148; $stride = Px 160
+    $avail = $body.ClientSize.Width - (Px 32)
+    $minW = Px 340
+    $cols = [Math]::Max(1, [int][Math]::Floor(($avail + $gap) / ($minW + $gap)))
+    if ($cols -gt $n) { $cols = $n }
+    $rows = [int][Math]::Ceiling($n / $cols)
+    $cardW = [int][Math]::Floor(($avail - $gap * ($cols - 1)) / $cols)
+    if ($cardW -lt (Px 200)) { $cardW = Px 200 }
+    $inner = $cardW - (Px 32)
+    for ($i = 0; $i -lt $n; $i++) {
+      $f = $script:features[$i]
+      $u = $f.ui
+      if (-not $u) { continue }
+      $c = $i % $cols; $r = [int][Math]::Floor($i / $cols)
+      $u.card.Location = (Pt ((Px 16) + $c * ($cardW + $gap)) ((Px 16) + $r * $stride))
+      $u.card.Size = Sz $cardW $cardH
+      $u.group.Location = (Pt ($cardW - (Px 16) - $u.group.Width) (Px 10))
+      $u.desc.Size = Sz $inner (Px 20)
+      $u.row.Size = Sz $inner (Px 34)
+    }
+    $logY = (Px 16) + $rows * $stride + (Px 8)
+    $logBoxY = $logY + (Px 26)
+    $logLabel.Location = (Pt (Px 16) $logY)
+    $logLabel.Size = Sz $avail (Px 20)
+    $logBox.Location = (Pt (Px 16) $logBoxY)
+    $logH = $body.ClientSize.Height - $logBoxY - (Px 16)
+    if ($logH -lt (Px 80)) { $logH = Px 80 }
+    $logBox.Size = Sz $avail $logH
+  }
+
+  function Size-Form {
+    $n = $script:features.Count
+    if ($n -eq 0) { return }
+    $cols = [Math]::Min($n, 3)
+    $target = $cols * (Px 444) + (Px 36)
+    $minW = Px 480; $maxW = Px 980
+    if ($target -lt $minW) { $target = $minW }
+    if ($target -gt $maxW) { $target = $maxW }
+    $form.Width = $target
+  }
+
+  function Layout-All {
+    $cw = $form.ClientSize.Width
+    $ch = $form.ClientSize.Height
+    $hh = Px 68
+    $header.Location = (Pt 0 0); $header.Size = Sz $cw $hh
+    $divider.Location = (Pt 0 $hh); $divider.Size = Sz $cw 1
+    $by = $hh + 1
+    $body.Location = (Pt 0 $by); $body.Size = Sz $cw ($ch - $by)
+    $chkStartup.Location = (Pt ($cw - (Px 132)) (Px 22))
+    $btnRefresh.Location = (Pt ($cw - (Px 222)) (Px 18))
+    Layout-Cards
+  }
+
+  function Update-Cards {
+    foreach ($f in $script:features) {
+      $u = $f.ui
+      if (-not $u) { continue }
+      if ($f.pending) {
+        $mid = $(if ($f.pending -eq 'start') { $UI.starting } else { $UI.stopping })
+        $u.badge.Text = $mid
+        $u.badge.ForeColor = $accent; $u.dot.BackColor = $accent
+        $u.toggleBtn.Text = $mid
+        $u.toggleBtn.Enabled = $false; $u.toggleBtn.BackColor = $disBg; $u.toggleBtn.ForeColor = $off
+        continue
+      }
+      if ($f.running) {
+        $u.badge.Text = $UI.running + '  ' + $UI.pid + ' ' + $f.pid
+        $u.badge.ForeColor = $ok; $u.dot.BackColor = $ok
+        $u.toggleBtn.Text = $UI.stop
+        $u.toggleBtn.Enabled = $true; $u.toggleBtn.BackColor = $accent; $u.toggleBtn.ForeColor = $cardBg
+      } else {
+        $u.badge.Text = $UI.stopped
+        $u.badge.ForeColor = $off; $u.dot.BackColor = $off
+        $u.toggleBtn.Text = $UI.start
+        $u.toggleBtn.Enabled = $true; $u.toggleBtn.BackColor = $accent; $u.toggleBtn.ForeColor = $cardBg
+      }
+    }
+  }
+
+  function Update-Log {
+    if (-not $script:selected) { $logBox.Text = $UI.noLog; return }
+    $logLabel.Text = $UI.logTitle + ' - ' + $script:selected.name
+    $txt = Get-Tail $script:selected.log 60
+    if ($logBox.Text -ne $txt) {
+      $logBox.Text = $txt
+      $logBox.SelectionStart = $logBox.TextLength
+      $logBox.ScrollToCaret()
+    }
+  }
+
+  $menu = New-Object System.Windows.Forms.ContextMenuStrip
+  function Build-Menu {
+    $menu.Items.Clear()
+    $it = New-Object System.Windows.Forms.ToolStripMenuItem($UI.show)
+    $it.Add_Click({ param($sender, $e) Show-Main })
+    [void]$menu.Items.Add($it)
+    [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+    foreach ($f in $script:features) {
+      $cap = $f.name + ' - ' + $(if ($f.running) { $UI.menuStop } else { $UI.menuStart })
+      $mi = New-Object System.Windows.Forms.ToolStripMenuItem($cap)
+      $mi.Tag = $f
+      $mi.Add_Click({
+        param($sender, $e)
+        Invoke-Toggle $sender.Tag
+      })
+      [void]$menu.Items.Add($mi)
+    }
+    [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+    $ex = New-Object System.Windows.Forms.ToolStripMenuItem($UI.exit)
+    $ex.Add_Click({ param($sender, $e) Exit-App })
+    [void]$menu.Items.Add($ex)
+  }
+
+  $ni = New-Object System.Windows.Forms.NotifyIcon
+  $ni.Icon = Get-AppIcon
+  $ni.Text = $UI.trayTip
+  $ni.Visible = $true
+  $ni.ContextMenuStrip = $menu
+  $ni.Add_DoubleClick({ param($sender, $e) Show-Main })
+
+  function Show-Main {
+    $form.Show()
+    if ($form.WindowState -eq [System.Windows.Forms.FormWindowState]::Minimized) {
+      $form.WindowState = [System.Windows.Forms.FormWindowState]::Normal
+    }
+    $form.BringToFront()
+    $logBox.SelectionStart = $logBox.TextLength
+    $logBox.ScrollToCaret()
+  }
+  function Exit-App {
+    $script:exiting = $true
+    $script:timer.Stop()
+    $ni.Visible = $false
+    $ni.Dispose()
+    [System.Windows.Forms.Application]::Exit()
+  }
+
+  $form.Add_FormClosing({
+    param($sender, $e)
+    if (-not $script:exiting) { $e.Cancel = $true; $form.Hide() }
+  })
+  $form.Add_Resize({
+    param($sender, $e)
+    try { Layout-All } catch {}
+  })
+  $form.Add_Shown({ param($sender, $e) try { Layout-All } catch {} })
+
+  $startupDir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
+  $startupLnk = Join-Path $startupDir 'uFrog Toys.lnk'
+  foreach ($legacy in @('U-Frog Toys.lnk', 'Script Hub.lnk')) {
+    $oldStartupLnk = Join-Path $startupDir $legacy
+    if ((Test-Path -LiteralPath $oldStartupLnk) -and -not (Test-Path -LiteralPath $startupLnk)) {
+      try { Move-Item -LiteralPath $oldStartupLnk -Destination $startupLnk -Force } catch {}
+    }
+  }
+  $chkStartup.Checked = (Test-Path -LiteralPath $startupLnk)
+  $chkStartup.Add_CheckedChanged({
+    param($sender, $e)
+    try {
+      if ($sender.Checked) {
+        $ws = New-Object -ComObject WScript.Shell
+        $sc = $ws.CreateShortcut($startupLnk)
+        $sc.TargetPath = Join-Path $BASE 'start-hub.bat'
+        $sc.WorkingDirectory = $BASE
+        $sc.WindowStyle = 7
+        $sc.Description = $UI.title
+        $sc.Save()
+      } elseif (Test-Path -LiteralPath $startupLnk) {
+        Remove-Item -LiteralPath $startupLnk -Force
+      }
+    } catch { Log ('startup toggle failed: ' + $_.Exception.Message) }
+  })
+
+  function Refresh-All {
+    Update-Status
+    $now = Get-Date
+    $busy = $false
+    foreach ($f in $script:features) {
+      if (-not $f.pending) { continue }
+      $want = ($f.pending -eq 'start')
+      $elapsed = 0
+      if ($f.pendAt) { $elapsed = ($now - $f.pendAt).TotalSeconds }
+      if ($f.running -eq $want) {
+        $f.pending = ''; $f.pendAt = $null
+        Log ('confirmed ' + $f.id + ' running=' + $f.running + ' in ' + [Math]::Round($elapsed, 1) + 's')
+      } elseif ($elapsed -ge 12) {
+        $f.pending = ''; $f.pendAt = $null
+        Log ('timeout ' + $f.id + ' running=' + $f.running)
+      } else { $busy = $true }
+    }
+    if ($script:fast) {
+      try {
+        if ($busy -and -not $script:fast.Enabled) { $script:fast.Start() }
+        elseif (-not $busy -and $script:fast.Enabled) { $script:fast.Stop() }
+      } catch {}
+    }
+    Update-Cards
+    $sig = ($script:features | ForEach-Object { $_.id + ':' + [string]$_.running }) -join '|'
+    if ($sig -ne $script:lastSig) { Build-Menu; $script:lastSig = $sig }
+    Update-Log
+  }
+  $btnRefresh.Add_Click({ param($sender, $e) Build-Cards; $script:lastSig = ''; Refresh-All })
+
+  $script:exiting = $false
+  $script:selected = $null
+  $script:lastSig = ''
+  Build-Cards
+  Refresh-All
+  $script:timer = New-Object System.Windows.Forms.Timer
+  $script:timer.Interval = 3000
+  $script:timer.Add_Tick({ param($sender, $e) try { Refresh-All } catch { Log ('tick: ' + $_.Exception.Message) } })
+  $script:timer.Start()
+  $script:fast = New-Object System.Windows.Forms.Timer
+  $script:fast.Interval = 250
+  $script:fast.Add_Tick({ param($sender, $e) try { Refresh-All } catch { Log ('fast tick: ' + $_.Exception.Message) } })
+
+  if ($SelfShot) {
+    $form.StartPosition = 'Manual'
+    $form.Location = (Pt (Px 20) (Px 20))
+    $form.Show(); $form.Update()
+    Start-Sleep -Milliseconds 400
+    $bmp = New-Object System.Drawing.Bitmap($form.Width, $form.Height)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $form.DrawToBitmap($bmp, (New-Object System.Drawing.Rectangle(0, 0, $form.Width, $form.Height)))
+    $bmp.Save((Join-Path $BASE 'ui_self.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+    $g.Dispose(); $bmp.Dispose()
+    $form.Hide()
+  }
+  if (-not $TrayOnly) { Show-Main }
+  Log ('tray started, features=' + $script:features.Count)
+  [System.Windows.Forms.Application]::Run()
+} catch {
+  Log ('FATAL: ' + $_.Exception.ToString())
+  throw
+}

@@ -1,0 +1,25 @@
+# 运行产物
+*.log
+HG/hg_live.xml
+HG/hg_dump.xml
+HG/hg_d2.xml
+HG/hg_state.txt
+HG/hg_*.png
+HG/hg_capture.ps1
+Hub/*.png
+
+# 本地私有 / 临时文件
+.workbuddy/
+*.tmp
+
+# 已停用的旧 Node 版面板（仅本地保留，不发布）
+Hub/server.js
+Hub/public/
+
+# 编辑器与系统文件
+.idea/
+.vscode/
+*.swp
+Thumbs.db
+Desktop.ini
+.DS_Store
