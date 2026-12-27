@@ -11,6 +11,7 @@ Hub/*.png
 # 本地私有 / 临时文件
 .workbuddy/
 *.tmp
+*.lnk
 
 # 已停用的旧 Node 版面板（仅本地保留，不发布）
 Hub/server.js
