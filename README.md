@@ -17,7 +17,7 @@ uFrog Toys 是一个常驻 Windows 系统托盘的小工具箱，只用系统自
 ## 快速开始
 
 1. 下载或克隆本仓库。
-2. 双击 `Hub\start-hub.bat`，托盘出现蓝色图标，界面随即打开。
+2. 双击根目录的 `start.bat`，托盘出现蓝色图标，界面随即打开。
 3. 点击卡片上的 **启动 / 停止** 管理各功能；右上角 **开机自启** 勾选后开机自动驻留托盘。
 4. 关闭窗口不会退出程序；要彻底退出，请右键托盘图标 → **退出**。
 
@@ -27,6 +27,7 @@ uFrog Toys 是一个常驻 Windows 系统托盘的小工具箱，只用系统自
 
 ```
 ufrog-toys/
+├─ start.bat                 # 根目录一键启动（无黑窗，等价于 Hub\start-hub.bat）
 ├─ Hub/                      # 托盘主程序
 │  ├─ hub_tray.ps1           # 主程序（PowerShell 5.1 + WinForms，纯 ASCII + CRLF）
 │  ├─ hub_ui.json            # 界面文案（UTF-8）
@@ -106,7 +107,7 @@ ufrog-toys/
 
 ## 常见问题
 
-- **双击 `start-hub.bat` 没反应？** 程序是单实例的，托盘里已有图标就不会再开第二个；看一眼托盘区或溢出面板。
+- **双击 `start.bat` 没反应？** 程序是单实例的，托盘里已有图标就不会再开第二个；看一眼托盘区或溢出面板。
 - **关掉窗口程序还在跑？** 这是设计行为，关闭只是隐藏。彻底退出请右键托盘图标 →「退出」。
 - **开机自启存在哪？** `%APPDATA%\Microsoft\Windows\Start Menu\Programs\uFrog Toys.lnk`，取消勾选即删除。
 - **脚本执行策略/杀软提示？** 启动参数已带 `-ExecutionPolicy Bypass -NoProfile`，只执行本目录内的脚本。
