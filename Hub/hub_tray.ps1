@@ -548,9 +548,29 @@ try {
     $logBox.SelectionStart = $logBox.TextLength
     $logBox.ScrollToCaret()
   }
+  function Stop-AllForExit {
+    $active = @($script:features | Where-Object { $_.running })
+    if ($active.Count -eq 0) { return }
+    foreach ($f in $active) {
+      try {
+        $a = Arg-Str $f.stopArgs
+        if ($a) { Start-Process -FilePath $f.stopCmd -ArgumentList $a -WorkingDirectory $f.dir -WindowStyle Hidden }
+        else { Start-Process -FilePath $f.stopCmd -WorkingDirectory $f.dir -WindowStyle Hidden }
+        Log ('exit stop ' + $f.id)
+      } catch { Log ('exit stop failed ' + $f.id + ': ' + $_.Exception.Message) }
+    }
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($sw.Elapsed.TotalSeconds -lt 4) {
+      Start-Sleep -Milliseconds 200
+      try { Update-Status } catch {}
+      if (@($script:features | Where-Object { $_.running }).Count -eq 0) { break }
+    }
+  }
   function Exit-App {
     $script:exiting = $true
     $script:timer.Stop()
+    try { $script:fast.Stop() } catch {}
+    try { Stop-AllForExit } catch { Log ('exit stop error: ' + $_.Exception.Message) }
     $ni.Visible = $false
     $ni.Dispose()
     [System.Windows.Forms.Application]::Exit()
