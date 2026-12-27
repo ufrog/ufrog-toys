@@ -33,6 +33,7 @@ $script:lastDiag = ''
 $script:lastHb = Get-Date
 function Note($m) { $s = (Get-Date -Format 'HH:mm:ss') + ' ' + $m; $s | Add-Content $LOG -Encoding utf8; Write-Host $s }
 $script:dispLen = 0
+$script:uiState = '-'
 function Find-Disp {
   for ($try = 0; $try -lt 3; $try++) {
     $w = (& $ADB -s $DEV shell dumpsys window windows 2>$null) -join "`n"
@@ -60,13 +61,16 @@ function Find-Disp {
   return -1
 }
 function Read-UiHit {
+  $script:uiState = 'dump?'
   & $ADB -s $DEV shell rm -f $REMOTE 2>$null | Out-Null
   & $ADB -s $DEV shell uiautomator dump --display $DISP $REMOTE 2>$null | Out-Null
-  if ($LASTEXITCODE -ne 0) { return $false }
+  if ($LASTEXITCODE -ne 0) { $script:uiState = 'dump:' + $LASTEXITCODE; return $false }
   & $ADB -s $DEV pull $REMOTE $LOCAL 2>$null | Out-Null
-  if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $LOCAL)) { return $false }
+  if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $LOCAL)) { $script:uiState = 'pull:' + $LASTEXITCODE; return $false }
   $raw = Get-Content $LOCAL -Raw -Encoding UTF8
-  return ($raw.Contains($KW_SLIDE) -or ($raw -match $PAT_ADTAG))
+  if ($raw.Contains($KW_SLIDE) -or ($raw -match $PAT_ADTAG)) { $script:uiState = 'ok'; return $true }
+  $script:uiState = 'miss'
+  return $false
 }
 function Is-LandscapeAd {
   $script:edgeRatio = -1.0
@@ -201,7 +205,7 @@ while ($true) {
     }
     if (((Get-Date) - $script:lastHb).TotalSeconds -ge 60) {
       $script:lastHb = Get-Date
-      Note ('HB d=' + $DISP + ' ' + $W + 'x' + $H + ' ui=' + $(if ($uiOk) { 'ok' } else { 'skip' }) + ' edge=' + [Math]::Round($script:edgeRatio, 2) + ' cta=' + [Math]::Round($script:ctaRatio, 2) + ' ' + $script:lastDiag)
+      Note ('HB d=' + $DISP + ' ' + $W + 'x' + $H + ' ui=' + $(if ($uiOk) { 'ok' } else { 'skip:' + $script:uiState }) + ' edge=' + [Math]::Round($script:edgeRatio, 2) + ' cta=' + [Math]::Round($script:ctaRatio, 2) + ' ' + $script:lastDiag)
     }
   } catch {
     Note ('ERR @' + $_.InvocationInfo.ScriptLineNumber + ' [' + ([string]$_.InvocationInfo.Line).Trim() + '] ' + $_.Exception.Message)
