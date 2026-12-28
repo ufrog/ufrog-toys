@@ -48,6 +48,15 @@ uFrog Toys 是一个常驻 Windows 系统托盘的小工具箱，只用系统自
 
 诊断：`powershell -File HG\hg_skip.ps1 -Once` 跑一轮发现 + 轮询就退出，并打印当前在线设备。
 
+**多台设备时勾选要管的设备**
+
+点卡片上的「设备」（或右键托盘菜单 → 红果跳广告 → 设备），弹窗列出当前在线的应用宝窗口与所有 USB / 无线设备，可多选勾选：
+
+- 默认「全部设备」：没写选择文件时所有在线设备都会被自动划广告，多台同时生效，每台独立维护冷却与计数。
+- 只勾部分设备：保存后写入 `HG\selected.txt`（每行一个设备序列号，不入库），未勾选的设备不会被自动滑动。
+- 「全选」并保存即恢复「全部设备」（清空选择文件）；已勾选但暂时离线的设备会带「离线」标记保留，重新连上后仍生效。
+- 选择是热加载的：`hg_skip.ps1` 每 10 秒重读一次 `selected.txt`，不用停止/重启功能；日志会记 `device filter: ...`、`device excluded: ...`。
+
 **工作原理**
 
 - 每 10 秒扫描一次 `adb devices`（以及 `adb mdns services`、`devices.txt`），发现 / 掉线记 `device online / offline`；每台设备独立维护 display、分辨率、冷却时间和每分钟次数，每 800ms 轮询一轮。
@@ -87,9 +96,12 @@ ufrog-toys/
 ├─ HG/                       # 内置功能示例：红果跳广告
 │  ├─ feature.json
 │  ├─ hg_skip.ps1            # 多设备轮询 + 广告判定 + 上滑
+│  ├─ hg_select.ps1          # 设备多选弹窗
+│  ├─ hg_ui.json             # 弹窗界面文案（UTF-8）
 │  ├─ hg_stop.ps1 / hg_stop.bat
 │  ├─ hg_start.bat
 │  ├─ devices.txt            # 可选：无线设备地址（本地配置，不入库）
+│  ├─ selected.txt           # 运行时生成：勾选的设备序列号（不入库）
 │  └─ launch.vbs
 ├─ TOPMOST/                  # 内置功能：红果置顶
 │  ├─ feature.json
@@ -140,6 +152,7 @@ ufrog-toys/
 | `pidFile` | 否 | 功能把自己的 PID 写入该文件（路径同样支持 `${dir}`）；设置后优先用「PID 文件 + 进程是否存在」判断运行状态，适合提权后命令行不可见的进程 |
 | `elevated` | 否 | `true` 表示启动需要管理员确认（UAC）：托盘会弹气泡提示，状态确认超时从 12 秒放宽到 40 秒 |
 | `log` | 否 | 日志文件路径，界面「日志」按钮（点击用记事本打开该文件）与底部面板显示其最后 60 行 |
+| `select.label` / `select.cmd` / `select.args` | 否 | 卡片上额外的配置按钮（如「设备」）及其启动命令，托盘菜单里也会作为子项出现 |
 
 说明：
 

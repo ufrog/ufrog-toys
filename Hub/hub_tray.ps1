@@ -127,11 +127,13 @@ try {
       if (-not (Test-Path -LiteralPath $file)) { continue }
       try {
         $c = Get-Content -Raw -Encoding UTF8 -LiteralPath $file | ConvertFrom-Json
-        $st = $c.start; $sp = $c.stop
+        $st = $c.start; $sp = $c.stop; $sel = $c.select
         $scmd = Expand-Str ([string]$st.cmd) $d.FullName
         $ecmd = Expand-Str ([string]$sp.cmd) $d.FullName
+        $selcmd = $(if ($sel) { Expand-Str ([string]$sel.cmd) $d.FullName } else { '' })
         if ([string]::IsNullOrWhiteSpace($scmd)) { $scmd = 'powershell.exe' }
         if ([string]::IsNullOrWhiteSpace($ecmd)) { $ecmd = 'powershell.exe' }
+        if ([string]::IsNullOrWhiteSpace($selcmd)) { $selcmd = 'powershell.exe' }
         $list += [pscustomobject]@{
           id = $(if ($c.id) { [string]$c.id } else { $d.Name })
           name = $(if ($c.name) { [string]$c.name } else { $d.Name })
@@ -142,6 +144,9 @@ try {
           startArgs = (Expand-Arr $st.args $d.FullName)
           stopCmd = $ecmd
           stopArgs = (Expand-Arr $sp.args $d.FullName)
+          selectLabel = $(if ($sel -and $sel.label) { [string]$sel.label } else { '' })
+          selectCmd = $selcmd
+          selectArgs = $(if ($sel) { Expand-Arr $sel.args $d.FullName } else { @() })
           match = $(if ($c.match) { [string]$c.match } else { '' })
           pidFile = $(if ($c.pidFile) { Expand-Str ([string]$c.pidFile) $d.FullName } else { '' })
           log = (Expand-Str ([string]$c.log) $d.FullName)
@@ -221,6 +226,17 @@ try {
       $f.pending = ''; $f.pendAt = $null
       Log ('stop failed ' + $f.id + ': ' + $_.Exception.Message)
       [System.Windows.Forms.MessageBox]::Show($UI.errStop + ': ' + $_.Exception.Message)
+    }
+  }
+  function Invoke-Select($f) {
+    try {
+      $a = Arg-Str $f.selectArgs
+      if ($a) { Start-Process -FilePath $f.selectCmd -ArgumentList $a -WorkingDirectory $f.dir -WindowStyle Normal }
+      else { Start-Process -FilePath $f.selectCmd -WorkingDirectory $f.dir -WindowStyle Normal }
+      Log ('select ' + $f.id)
+    } catch {
+      Log ('select failed ' + $f.id + ': ' + $_.Exception.Message)
+      [System.Windows.Forms.MessageBox]::Show($UI.errSelect + ': ' + $_.Exception.Message)
     }
   }
   function Invoke-Toggle($f) {
@@ -378,6 +394,15 @@ try {
       $row.Location = (Pt (Px 16) (Px 98)); $row.Size = Sz (Px 408) (Px 34)
       $row.WrapContents = $false; $row.AutoScroll = $false; $row.Padding = Pad 0 0 0 0
       $bToggle = New-ActBtn $UI.start 96 $true $f
+      $bSelect = $null
+      if ($f.selectLabel) {
+        $bSelect = New-ActBtn $f.selectLabel 64 $false $f
+        $bSelect.Add_Click({
+          param($sender, $e)
+          Invoke-Select $sender.Tag
+        })
+        $row.Controls.Add($bSelect)
+      }
       $bOpen = New-ActBtn $UI.openDir 88 $false $f
       $bLog = New-ActBtn $UI.log 64 $false $f
       $bToggle.Add_Click({
@@ -406,7 +431,7 @@ try {
       $card.Controls.AddRange(@($nameLbl, $groupLbl, $descLbl, $dot, $badge, $row))
       $body.Controls.Add($card)
       $script:cardRefs += $card
-      $f.ui = @{ card = $card; name = $nameLbl; group = $groupLbl; desc = $descLbl; row = $row; dot = $dot; badge = $badge; toggleBtn = $bToggle }
+      $f.ui = @{ card = $card; name = $nameLbl; group = $groupLbl; desc = $descLbl; row = $row; dot = $dot; badge = $badge; toggleBtn = $bToggle; selectBtn = $bSelect }
     }
     Layout-All
     if ($script:features.Count -gt 0 -and -not $script:selected) { $script:selected = $script:features[0] }
@@ -524,6 +549,12 @@ try {
         param($sender, $e)
         Invoke-Toggle $sender.Tag
       })
+      if ($f.selectLabel) {
+        $si = New-Object System.Windows.Forms.ToolStripMenuItem($f.selectLabel)
+        $si.Tag = $f
+        $si.Add_Click({ param($sender, $e) Invoke-Select $sender.Tag })
+        [void]$mi.DropDownItems.Add($si)
+      }
       [void]$menu.Items.Add($mi)
     }
     [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))

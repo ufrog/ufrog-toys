@@ -24,6 +24,7 @@
   "stoppedAction": "已停止",
   "errStart": "启动失败",
   "errStop": "停止失败",
+  "errSelect": "打开设备选择失败",
   "menuStart": "启动",
   "menuStop": "停止",
   "uacHint": "该功能需要管理员权限，请在弹出的 Windows 确认窗口点「是」"

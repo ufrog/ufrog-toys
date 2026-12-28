@@ -15,6 +15,7 @@ $BASE = $PSScriptRoot
 $EMU = '127.0.0.1:5555'
 $ANDROWS_PROC = 'Androws'
 $DEVFILE = Join-Path $BASE 'devices.txt'
+$SELFILE = Join-Path $BASE 'selected.txt'
 $LOG = Join-Path $BASE 'hg_skip.log'
 $REMOTE = '/sdcard/hg_w.xml'
 $REMOTE_PNG = '/sdcard/hg_s.png'
@@ -34,6 +35,11 @@ $script:devs = @{}
 $script:badSeen = @{}
 $script:connSeen = @{}
 $script:lastScan = [DateTime]::MinValue
+# Selected devices (HG/selected.txt, one serial per line). Empty/missing file
+# means "all online devices"; a non-empty file restricts skipping to those
+# serials. Reloaded every discovery cycle so the selector UI takes effect live.
+$script:selRaw = $null
+$script:allowed = $null
 
 function Find-Adb {
   $androws = Join-Path $env:ProgramFiles 'Tencent\Androws\Application'
@@ -328,7 +334,35 @@ function Parse-Devices($text) {
   return @{ online = $online; bad = $bad }
 }
 
+function Load-Selection {
+  $raw = ''
+  if (Test-Path -LiteralPath $SELFILE) {
+    $raw = ((Get-Content -LiteralPath $SELFILE -ErrorAction SilentlyContinue) -join "`n")
+  }
+  if ($raw -eq $script:selRaw) { return }
+  $script:selRaw = $raw
+  $set = @()
+  foreach ($ln in ($raw -split "`r?`n")) {
+    $t = ($ln -replace '#.*$', '').Trim()
+    if ($t) { $set += $t }
+  }
+  $set = @($set | Select-Object -Unique)
+  if ($set.Count -eq 0) {
+    $script:allowed = $null
+    Note ('device filter: ALL')
+  } else {
+    $script:allowed = $set
+    Note ('device filter: ' + ($set -join ', '))
+  }
+}
+
+function Test-Allowed($serial) {
+  if ($null -eq $script:allowed) { return $true }
+  return ($script:allowed -contains $serial)
+}
+
 function Update-Devices {
+  Load-Selection
   $text = (& $ADB devices 2>$null) -join "`n"
   $r = Parse-Devices $text
   $online = @($r.online); $bad = $r.bad
@@ -381,6 +415,7 @@ function Update-Devices {
     }
   }
   foreach ($s in @($online)) {
+    if (-not (Test-Allowed $s)) { continue }
     if (-not $script:devs.ContainsKey($s)) {
       $st = New-DevState $s
       $script:devs[$s] = $st
@@ -390,6 +425,9 @@ function Update-Devices {
   foreach ($s in @($script:devs.Keys)) {
     if ($online -notcontains $s) {
       Note ('device offline: ' + $script:devs[$s].label + ' (' + $s + ')')
+      $script:devs.Remove($s)
+    } elseif (-not (Test-Allowed $s)) {
+      Note ('device excluded: ' + $script:devs[$s].label + ' (' + $s + ')')
       $script:devs.Remove($s)
     }
   }
