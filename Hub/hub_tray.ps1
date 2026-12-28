@@ -89,16 +89,84 @@ try {
   function Pad([int]$l, [int]$t, [int]$r, [int]$b) {
     return (New-Object System.Windows.Forms.Padding($l, $t, $r, $b))
   }
-  function Set-Round($c, [int]$r) {
-    $d = [Math]::Min($c.Width, $c.Height)
+  function Round-Path([int]$w, [int]$h, [int]$r) {
+    $d = [Math]::Min($w, $h)
     if ($r * 2 -gt $d) { $r = [int][Math]::Floor($d / 2) }
     $p = New-Object System.Drawing.Drawing2D.GraphicsPath
     $p.AddArc(0, 0, $r * 2, $r * 2, 180, 90)
-    $p.AddArc($c.Width - $r * 2, 0, $r * 2, $r * 2, 270, 90)
-    $p.AddArc($c.Width - $r * 2, $c.Height - $r * 2, $r * 2, $r * 2, 0, 90)
-    $p.AddArc(0, $c.Height - $r * 2, $r * 2, $r * 2, 90, 90)
+    $p.AddArc($w - $r * 2, 0, $r * 2, $r * 2, 270, 90)
+    $p.AddArc($w - $r * 2, $h - $r * 2, $r * 2, $r * 2, 0, 90)
+    $p.AddArc(0, $h - $r * 2, $r * 2, $r * 2, 90, 90)
     $p.CloseFigure()
+    return $p
+  }
+  function Set-Round($c, [int]$r) {
+    if ($c.Width -le 0 -or $c.Height -le 0) { return }
+    $p = Round-Path $c.Width $c.Height $r
+    $old = $c.Region
     $c.Region = New-Object System.Drawing.Region($p)
+    if ($null -ne $old) { $old.Dispose() }
+    $p.Dispose()
+  }
+  function Bind-Round($c, [int]$r) {
+    Set-Round $c $r
+    $cb = { param($s, $e) Set-Round $s $r }.GetNewClosure()
+    $c.Add_Resize($cb)
+  }
+
+  # Single button system: same font, height, corner radius, border, padding and
+  # cursor everywhere. Only role changes (primary / secondary / disabled).
+  $btnRadius = Px 8
+  $btnHover = Col '#E9F0FB'
+  $btnPress = Col '#DCE7F8'
+  $accentHover = Col '#1765C1'
+  $accentPress = Col '#1254A3'
+  $script:btnBorders = @{}
+  function Style-UiButton($b, [string]$role) {
+    $b.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+    $b.FlatAppearance.BorderSize = 0
+    $b.Font = $f95b
+    $b.Padding = Pad 0 0 0 0
+    $b.Margin = Pad 0 0 (Px 8) 0
+    $b.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
+    $b.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $b.UseVisualStyleBackColor = $false
+    if ($role -eq 'primary') {
+      $b.BackColor = $accent; $b.ForeColor = $cardBg
+      $bc = $accent
+      $b.FlatAppearance.MouseOverBackColor = $accentHover
+      $b.FlatAppearance.MouseDownBackColor = $accentPress
+    } elseif ($role -eq 'disabled') {
+      $b.BackColor = $disBg; $b.ForeColor = $off
+      $bc = $lineBtn
+      $b.FlatAppearance.MouseOverBackColor = $disBg
+      $b.FlatAppearance.MouseDownBackColor = $disBg
+    } else {
+      $b.BackColor = $cardBg; $b.ForeColor = $bodyText
+      $bc = $lineBtn
+      $b.FlatAppearance.MouseOverBackColor = $btnHover
+      $b.FlatAppearance.MouseDownBackColor = $btnPress
+    }
+    $script:btnBorders[$b] = $bc
+    $b.Invalidate()
+  }
+  function New-UiButton([string]$caption, [int]$w, [int]$h, [string]$role) {
+    $b = New-Object System.Windows.Forms.Button
+    $b.Text = $caption
+    $b.Size = Sz (Px $w) (Px $h)
+    Style-UiButton $b $role
+    Bind-Round $b $btnRadius
+    $b.Add_Paint({
+      param($s, $e)
+      $bc = $script:btnBorders[$s]
+      if ($null -eq $bc -or $s.Width -le 1 -or $s.Height -le 1) { return }
+      $e.Graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+      $p = Round-Path ($s.Width - 1) ($s.Height - 1) $btnRadius
+      $pen = New-Object System.Drawing.Pen($bc, 1)
+      $e.Graphics.DrawPath($pen, $p)
+      $pen.Dispose(); $p.Dispose()
+    })
+    return $b
   }
 
   function Expand-Str([string]$s, [string]$dir) {
@@ -302,16 +370,11 @@ try {
   $subLbl.Text = $UI.subtitle; $subLbl.Font = $f85; $subLbl.ForeColor = $sub
   $subLbl.Location = (Pt (Px 60) (Px 40)); $subLbl.AutoSize = $true
 
-  $btnRefresh = New-Object System.Windows.Forms.Button
-  $btnRefresh.Text = $UI.refresh; $btnRefresh.Size = Sz (Px 58) (Px 28)
-  $btnRefresh.FlatStyle = 'Flat'; $btnRefresh.Font = $f9; $btnRefresh.ForeColor = $bodyText
-  $btnRefresh.BackColor = $cardBg; $btnRefresh.FlatAppearance.BorderColor = $lineBtn
-  $btnRefresh.FlatAppearance.BorderSize = 1
-  Set-Round $btnRefresh (Px 7)
+  $btnRefresh = New-UiButton $UI.refresh 58 28 'secondary'
 
   $chkStartup = New-Object System.Windows.Forms.CheckBox
   $chkStartup.Text = $UI.startup; $chkStartup.AutoSize = $true
-  $chkStartup.Font = $f9; $chkStartup.ForeColor = $bodyText
+  $chkStartup.Font = $f95b; $chkStartup.ForeColor = $bodyText
   $header.Controls.AddRange(@($logo, $titleLbl, $subLbl, $btnRefresh, $chkStartup))
   $form.Controls.Add($header)
 
@@ -357,12 +420,7 @@ try {
     if ([string]::IsNullOrWhiteSpace($s.Text)) { $s.Text = $UI.devHintSearch; $s.ForeColor = $devOff }
   })
 
-  $btnDevScan = New-Object System.Windows.Forms.Button
-  $btnDevScan.Text = $UI.devScan; $btnDevScan.Size = Sz (Px 100) (Px 28)
-  $btnDevScan.FlatStyle = 'Flat'; $btnDevScan.FlatAppearance.BorderSize = 0
-  $btnDevScan.BackColor = $accent; $btnDevScan.ForeColor = $cardBg
-  $btnDevScan.Font = $f95b; $btnDevScan.Cursor = [System.Windows.Forms.Cursors]::Hand
-  Set-Round $btnDevScan (Px 7)
+  $btnDevScan = New-UiButton $UI.devScan 100 28 'primary'
 
   $devActiveLbl = New-Object System.Windows.Forms.Label
   $devActiveLbl.Font = $f85; $devActiveLbl.ForeColor = $sub; $devActiveLbl.AutoSize = $true
@@ -371,18 +429,10 @@ try {
   $devCountLbl.Font = $f85; $devCountLbl.ForeColor = $bodyText
   $devCountLbl.AutoSize = $false; $devCountLbl.TextAlign = [System.Drawing.ContentAlignment]::MiddleRight
 
-  function New-DevLink([string]$cap) {
-    $b = New-Object System.Windows.Forms.Button
-    $b.Text = $cap; $b.Size = Sz (Px 48) (Px 22)
-    $b.Margin = Pad 0 0 0 0; $b.Padding = Pad 0 0 0 0
-    $b.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
-    $b.FlatStyle = 'Flat'; $b.FlatAppearance.BorderSize = 0
-    $b.BackColor = $cardBg; $b.ForeColor = $accent; $b.Font = $f85
-    $b.Cursor = [System.Windows.Forms.Cursors]::Hand
-    return $b
-  }
-  $lnkDevAll = New-DevLink $UI.devAll
-  $lnkDevClear = New-DevLink $UI.devClear
+  $lnkDevAll = New-UiButton $UI.devAll 52 28 'secondary'
+  $lnkDevClear = New-UiButton $UI.devClear 52 28 'secondary'
+  $lnkDevAll.Margin = Pad 0 0 (Px 8) 0
+  $lnkDevClear.Margin = Pad 0 0 0 0
 
   $devFlow = New-Object System.Windows.Forms.FlowLayoutPanel
   $devFlow.FlowDirection = [System.Windows.Forms.FlowDirection]::LeftToRight
@@ -557,13 +607,8 @@ try {
   })
 
   function New-ActBtn([string]$caption, [int]$btnW, [bool]$primary, $tagObj) {
-    $b = New-Object System.Windows.Forms.Button
-    $b.Text = $caption; $b.Size = Sz (Px $btnW) (Px 32)
-    $b.Margin = Pad 0 0 (Px 8) 0
-    $b.FlatStyle = 'Flat'; $b.Font = $f95b
-    $b.FlatAppearance.BorderSize = 0
+    $b = New-UiButton $caption $btnW 28 $(if ($primary) { 'primary' } else { 'secondary' })
     $b.Tag = $tagObj
-    Set-Round $b (Px 8)
     return $b
   }
 
@@ -604,7 +649,7 @@ try {
 
       $row = New-Object System.Windows.Forms.FlowLayoutPanel
       $row.Location = (Pt (Px 16) (Px 98)); $row.Size = Sz (Px 408) (Px 34)
-      $row.WrapContents = $false; $row.AutoScroll = $false; $row.Padding = Pad 0 0 0 0
+      $row.WrapContents = $false; $row.AutoScroll = $false; $row.Padding = Pad 0 0 0 (Px 3)
       $bToggle = New-ActBtn $UI.start 96 $true $f
       $bOpen = New-ActBtn $UI.openDir 88 $false $f
       $bLog = New-ActBtn $UI.log 64 $false $f
@@ -679,8 +724,8 @@ try {
     $txtDevSearch.Size = Sz $searchW (Px 28)
     $devTitleLbl.Location = (Pt (Px 16) (Px 11))
     $devActiveLbl.Location = (Pt (Px 16) (Px 45))
-    $lnkDevClear.Location = (Pt ($dw - (Px 16) - $lnkDevClear.Width) (Px 43))
-    $lnkDevAll.Location = (Pt ($lnkDevClear.Left - (Px 8) - $lnkDevAll.Width) (Px 43))
+    $lnkDevClear.Location = (Pt ($dw - (Px 16) - $lnkDevClear.Width) (Px 40))
+    $lnkDevAll.Location = (Pt ($lnkDevClear.Left - (Px 8) - $lnkDevAll.Width) (Px 40))
     $devCountLbl.Size = Sz (Px 110) (Px 22)
     $devCountLbl.Location = (Pt ($lnkDevAll.Left - (Px 8) - $devCountLbl.Width) (Px 43))
     $devActiveLbl.MaximumSize = Sz ($lnkDevAll.Left - (Px 32)) (Px 20)
@@ -731,20 +776,21 @@ try {
         $u.badge.Text = $mid
         $u.badge.ForeColor = $accent; $u.dot.BackColor = $accent
         $u.toggleBtn.Text = $mid
-        $u.toggleBtn.Enabled = $false; $u.toggleBtn.BackColor = $disBg; $u.toggleBtn.ForeColor = $off
+        $u.toggleBtn.Enabled = $false
+        Style-UiButton $u.toggleBtn 'disabled'
         continue
       }
       if ($f.running) {
         $u.badge.Text = $UI.running + '  ' + $UI.pid + ' ' + $f.pid
         $u.badge.ForeColor = $ok; $u.dot.BackColor = $ok
         $u.toggleBtn.Text = $UI.stop
-        $u.toggleBtn.Enabled = $true; $u.toggleBtn.BackColor = $accent; $u.toggleBtn.ForeColor = $cardBg
       } else {
         $u.badge.Text = $UI.stopped
         $u.badge.ForeColor = $off; $u.dot.BackColor = $off
         $u.toggleBtn.Text = $UI.start
-        $u.toggleBtn.Enabled = $true; $u.toggleBtn.BackColor = $accent; $u.toggleBtn.ForeColor = $cardBg
       }
+      $u.toggleBtn.Enabled = $true
+      Style-UiButton $u.toggleBtn 'primary'
     }
   }
 
