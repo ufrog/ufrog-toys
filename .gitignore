@@ -1,6 +1,7 @@
 # 运行产物
 *.log
-HG/hg_live.xml
+HG/hg_live*.xml
+HG/devices.txt
 HG/hg_dump.xml
 HG/hg_d2.xml
 HG/hg_state.txt

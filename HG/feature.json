@@ -1,15 +1,27 @@
 {
   "id": "hg",
   "name": "红果跳广告",
-  "desc": "应用宝引擎内自动划走广告，不抢焦点、不占鼠标，横竖屏自适应",
-  "group": "应用宝",
+  "desc": "自动划走红果广告：应用宝窗口 + 手机 / 平板（ADB），不抢焦点",
+  "group": "红果",
   "start": {
     "cmd": "powershell.exe",
-    "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${dir}\\hg_skip.ps1"]
+    "args": [
+      "-NoProfile",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-File",
+      "${dir}\\hg_skip.ps1"
+    ]
   },
   "stop": {
     "cmd": "powershell.exe",
-    "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${dir}\\hg_stop.ps1"]
+    "args": [
+      "-NoProfile",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-File",
+      "${dir}\\hg_stop.ps1"
+    ]
   },
   "match": "-File[^\\r\\n]*hg_skip\\.ps1|&[^\\r\\n]*hg_skip\\.ps1",
   "log": "${dir}\\hg_skip.log"

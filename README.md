@@ -27,23 +27,38 @@ uFrog Toys 是一个常驻 Windows 系统托盘的小工具箱，只用系统自
 
 ### 红果跳广告（`HG/`）
 
-在 Androws（腾讯应用宝电脑版）运行的红果短剧中自动上滑跳过广告，不抢 Windows 焦点、不占用鼠标。
+自动划走红果短剧的广告：既支持 Androws（腾讯应用宝电脑版）窗口，也支持 USB / 无线 ADB 连接的手机和平板，可同时监控多台设备；不抢 Windows 焦点、不占用鼠标。
 
 **环境要求**
 
-- Androws 模拟器已启动，并在里面打开红果短剧（包名 `com.kylin.read`）。
-- `HG\hg_skip.ps1` 顶部的 `$ADB` 默认写死为本机路径 `C:\Program Files\Tencent\Androws\Application\5.10.8300.6982\adb.exe`，如果你的 Androws 版本不同，请改成实际路径（`DEV` 默认 `127.0.0.1:5555`）。
+- **应用宝（Androws）**：Androws 已启动，里面打开红果短剧（包名 `com.kylin.read`）。脚本会自动探测 `C:\Program Files\Tencent\Androws\Application\*\adb.exe`（取最新版本目录），找不到时退回 PATH 里的 `adb`。
+- **手机 / 平板**：安装红果免费短剧（包名 `com.phoenix.read`），开启「开发者选项 → USB 调试」。小米 / HyperOS 还需打开「USB 调试（安全设置）」，否则无法模拟滑动；首次连接要在手机上点「允许 USB 调试」。
+- 手机需**亮屏并解锁**，在红果里播放剧集；熄屏或锁屏时会自动暂停动作（日志 `HB standby ui=asleep / locked`），避免误触唤醒或解锁。
+
+**连接手机 / 平板**
+
+- **USB**：插上数据线即可，`adb devices` 出现 `device` 状态后脚本会在 10 秒内自动认出并开始工作。
+- **无线（Android 11+）**：手机「无线调试」打开，电脑上一次性配对：
+  ```bat
+  adb pair 手机IP:配对端口
+  adb connect 手机IP:无线调试端口
+  ```
+  配对后脚本会通过 `adb mdns services` 自动发现并连接；mDNS 不可用时，把 `手机IP:端口` 写进 `HG\devices.txt`（每行一个，不入库）。
+- **无线（Android 10 及以下）**：先 USB 连接，执行 `adb tcpip 5555`，拔线后把 `手机IP:5555` 写进 `HG\devices.txt`。
+
+诊断：`powershell -File HG\hg_skip.ps1 -Once` 跑一轮发现 + 轮询就退出，并打印当前在线设备。
 
 **工作原理**
 
-- 每 800ms 轮询一次，动态识别 `com.kylin.read` 窗口所在的 display 及其分辨率（display 编号和横竖屏尺寸都会随窗口变化，每 10 轮复核一次）。
-- **竖屏**：`uiautomator dump` 读取 UI 树，命中「上滑继续观看短剧」提示或带有效 bounds 的「广告」角标即判定为广告。
+- 每 10 秒扫描一次 `adb devices`（以及 `adb mdns services`、`devices.txt`），发现 / 掉线记 `device online / offline`；每台设备独立维护 display、分辨率、冷却时间和每分钟次数，每 800ms 轮询一轮。
+- 每台设备上找 `com.kylin.read`（应用宝）或 `com.phoenix.read`（手机 / 平板）的可见窗口，动态识别其 display 与 `cur=WxH`（display 编号和横竖屏尺寸随窗口变化，每 10 轮复核一次）。
+- **竖屏**：`uiautomator dump` 读取 UI 树，命中「上滑继续观看短剧 / 上滑继续看短剧」提示或带有效 bounds 的「广告」角标即判定为广告；若只看到「可继续上滑观看」倒计时文案，则先等倒计时结束再滑。
 - **横屏**：横屏下 `uiautomator` 经常报 `could not get idle state`，改为优先截屏做像素判定：
   - `edge-bars`：竖版素材居中，左右两侧纯黑边栏占比 > 85%；
   - `edge-cta`：铺满全屏的横屏视频，右下角应用自绘的橙色「查看详情」按钮像素占比 > 6%。
   - UI 树仅每 8 轮兜底一次。
-- 命中后通过 `adb shell input -d <display> swipe` 垂直上滑，冷却 6 秒、每分钟最多 3 次，避免过渡帧被连续划走。
-- 日志写在 `HG\hg_skip.log`，`SWIPE <来源> ...` 为实际滑动记录，`HB ...` 为每 60 秒心跳（含判定指标，便于调阈值）。
+- 命中后通过 `adb shell input swipe` 垂直上滑（应用宝的虚拟 display 会带 `-d <display>`，手机的 0 号 display 用标准命令，兼容旧版 Android），冷却 6 秒、每分钟最多 3 次，避免过渡帧被连续划走。
+- 日志写在 `HG\hg_skip.log`，每行带 `[设备型号]` 前缀：`SWIPE <来源> ...` 为实际滑动记录，`HB ...` 为每 60 秒心跳（含判定指标，便于调阈值）。
 
 ### 红果置顶（`TOPMOST/`）
 
@@ -71,9 +86,10 @@ ufrog-toys/
 │  └─ docs/screenshot.png
 ├─ HG/                       # 内置功能示例：红果跳广告
 │  ├─ feature.json
-│  ├─ hg_skip.ps1            # 轮询 + 广告判定 + 上滑
+│  ├─ hg_skip.ps1            # 多设备轮询 + 广告判定 + 上滑
 │  ├─ hg_stop.ps1 / hg_stop.bat
 │  ├─ hg_start.bat
+│  ├─ devices.txt            # 可选：无线设备地址（本地配置，不入库）
 │  └─ launch.vbs
 ├─ TOPMOST/                  # 内置功能：红果置顶
 │  ├─ feature.json
