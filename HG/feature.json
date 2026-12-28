@@ -23,17 +23,6 @@
       "${dir}\\hg_stop.ps1"
     ]
   },
-  "select": {
-    "label": "设备",
-    "cmd": "powershell.exe",
-    "args": [
-      "-NoProfile",
-      "-ExecutionPolicy",
-      "Bypass",
-      "-File",
-      "${dir}\\hg_select.ps1"
-    ]
-  },
   "match": "-File[^\\r\\n]*hg_skip\\.ps1|&[^\\r\\n]*hg_skip\\.ps1",
   "log": "${dir}\\hg_skip.log"
 }

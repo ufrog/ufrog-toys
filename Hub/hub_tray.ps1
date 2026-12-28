@@ -2,7 +2,7 @@
 # Layout follows the 480x560 logical spec: header 68, card padding 16.
 # Process is DPI-aware; geometry scales with system DPI while font sizes stay in points.
 # All containers use explicit sizes + Dock (no AutoSize on Dock-based containers).
-param([switch]$TrayOnly, [switch]$SelfShot)
+param([switch]$TrayOnly, [switch]$SelfShot, [switch]$DemoDevices)
 $ErrorActionPreference = 'Stop'
 
 # Must run before WinForms creates any control, otherwise Windows bitmap-scales
@@ -39,7 +39,9 @@ function Log([string]$m) {
 }
 
 $script:mutex = New-Object System.Threading.Mutex($false, 'Local\UFrogToysTray')
-if (-not $script:mutex.WaitOne(0, $false)) { exit 0 }
+if (-not $SelfShot) {
+  if (-not $script:mutex.WaitOne(0, $false)) { exit 0 }
+}
 
 try {
   Add-Type -AssemblyName System.Windows.Forms
@@ -48,6 +50,9 @@ try {
   [System.Windows.Forms.Application]::SetCompatibleTextRenderingDefault($false)
 
   $UI = Get-Content -Raw -Encoding UTF8 -LiteralPath $UIFILE | ConvertFrom-Json
+  $HGDIR = Join-Path $ROOT 'HG'
+  $SELFILE = Join-Path $HGDIR 'selected.txt'
+  try { . (Join-Path $HGDIR 'hg_devices.ps1') } catch { Log ('load hg_devices failed: ' + $_.Exception.Message) }
 
   function Px([int]$v) { return [int][Math]::Round($v * $script:scale) }
   function Col([string]$hex) {
@@ -127,13 +132,11 @@ try {
       if (-not (Test-Path -LiteralPath $file)) { continue }
       try {
         $c = Get-Content -Raw -Encoding UTF8 -LiteralPath $file | ConvertFrom-Json
-        $st = $c.start; $sp = $c.stop; $sel = $c.select
+        $st = $c.start; $sp = $c.stop
         $scmd = Expand-Str ([string]$st.cmd) $d.FullName
         $ecmd = Expand-Str ([string]$sp.cmd) $d.FullName
-        $selcmd = $(if ($sel) { Expand-Str ([string]$sel.cmd) $d.FullName } else { '' })
         if ([string]::IsNullOrWhiteSpace($scmd)) { $scmd = 'powershell.exe' }
         if ([string]::IsNullOrWhiteSpace($ecmd)) { $ecmd = 'powershell.exe' }
-        if ([string]::IsNullOrWhiteSpace($selcmd)) { $selcmd = 'powershell.exe' }
         $list += [pscustomobject]@{
           id = $(if ($c.id) { [string]$c.id } else { $d.Name })
           name = $(if ($c.name) { [string]$c.name } else { $d.Name })
@@ -144,9 +147,6 @@ try {
           startArgs = (Expand-Arr $st.args $d.FullName)
           stopCmd = $ecmd
           stopArgs = (Expand-Arr $sp.args $d.FullName)
-          selectLabel = $(if ($sel -and $sel.label) { [string]$sel.label } else { '' })
-          selectCmd = $selcmd
-          selectArgs = $(if ($sel) { Expand-Arr $sel.args $d.FullName } else { @() })
           match = $(if ($c.match) { [string]$c.match } else { '' })
           pidFile = $(if ($c.pidFile) { Expand-Str ([string]$c.pidFile) $d.FullName } else { '' })
           log = (Expand-Str ([string]$c.log) $d.FullName)
@@ -228,17 +228,6 @@ try {
       [System.Windows.Forms.MessageBox]::Show($UI.errStop + ': ' + $_.Exception.Message)
     }
   }
-  function Invoke-Select($f) {
-    try {
-      $a = Arg-Str $f.selectArgs
-      if ($a) { Start-Process -FilePath $f.selectCmd -ArgumentList $a -WorkingDirectory $f.dir -WindowStyle Normal }
-      else { Start-Process -FilePath $f.selectCmd -WorkingDirectory $f.dir -WindowStyle Normal }
-      Log ('select ' + $f.id)
-    } catch {
-      Log ('select failed ' + $f.id + ': ' + $_.Exception.Message)
-      [System.Windows.Forms.MessageBox]::Show($UI.errSelect + ': ' + $_.Exception.Message)
-    }
-  }
   function Invoke-Toggle($f) {
     if ($f.pending) { return }
     Update-Status
@@ -283,8 +272,8 @@ try {
   $form.Text = $UI.title
   $form.Icon = Get-AppIcon
   $form.ShowIcon = $true
-  $form.Width = (Px 480); $form.Height = (Px 560)
-  $form.MinimumSize = Sz (Px 440) (Px 460)
+  $form.Width = (Px 480); $form.Height = (Px 700)
+  $form.MinimumSize = Sz (Px 440) (Px 560)
   $form.StartPosition = 'CenterScreen'
   $form.BackColor = $bg
   $form.Font = $f9
@@ -344,6 +333,229 @@ try {
   $body.Controls.AddRange(@($logLabel, $logBox))
   $form.Controls.Add($body)
 
+  # ---- Inline device manager on the first page ----
+  $devSelBg = Col '#F5F9FF'
+  $devSelLine = Col '#B6D4FA'
+  $devOk = Col '#1E8E3E'
+  $devOff = Col '#9AA0A6'
+  $devTagBg = Col '#EEF2F9'
+
+  $devPanel = New-Object System.Windows.Forms.Panel
+  $devPanel.BorderStyle = 'FixedSingle'; $devPanel.BackColor = $cardBg
+
+  $devTitleLbl = New-Object System.Windows.Forms.Label
+  $devTitleLbl.Text = $UI.devTitle; $devTitleLbl.Font = $f95b
+  $devTitleLbl.ForeColor = $text; $devTitleLbl.AutoSize = $true
+
+  $txtDevSearch = New-Object System.Windows.Forms.TextBox
+  $txtDevSearch.AutoSize = $false; $txtDevSearch.BorderStyle = 'FixedSingle'
+  $txtDevSearch.BackColor = $bg; $txtDevSearch.ForeColor = $devOff; $txtDevSearch.Font = $f85
+  $txtDevSearch.Text = $UI.devHintSearch
+  $txtDevSearch.Add_Enter({ param($s, $e) if ($s.Text -eq $UI.devHintSearch) { $s.Text = ''; $s.ForeColor = $text } })
+  $txtDevSearch.Add_Leave({
+    param($s, $e)
+    if ([string]::IsNullOrWhiteSpace($s.Text)) { $s.Text = $UI.devHintSearch; $s.ForeColor = $devOff }
+  })
+
+  $btnDevScan = New-Object System.Windows.Forms.Button
+  $btnDevScan.Text = $UI.devScan; $btnDevScan.Size = Sz (Px 100) (Px 28)
+  $btnDevScan.FlatStyle = 'Flat'; $btnDevScan.FlatAppearance.BorderSize = 0
+  $btnDevScan.BackColor = $accent; $btnDevScan.ForeColor = $cardBg
+  $btnDevScan.Font = $f95b; $btnDevScan.Cursor = [System.Windows.Forms.Cursors]::Hand
+  Set-Round $btnDevScan (Px 7)
+
+  $devActiveLbl = New-Object System.Windows.Forms.Label
+  $devActiveLbl.Font = $f85; $devActiveLbl.ForeColor = $sub; $devActiveLbl.AutoSize = $true
+
+  $devCountLbl = New-Object System.Windows.Forms.Label
+  $devCountLbl.Font = $f85; $devCountLbl.ForeColor = $bodyText
+  $devCountLbl.AutoSize = $false; $devCountLbl.TextAlign = [System.Drawing.ContentAlignment]::MiddleRight
+
+  function New-DevLink([string]$cap) {
+    $b = New-Object System.Windows.Forms.Button
+    $b.Text = $cap; $b.Size = Sz (Px 48) (Px 22)
+    $b.Margin = Pad 0 0 0 0; $b.Padding = Pad 0 0 0 0
+    $b.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
+    $b.FlatStyle = 'Flat'; $b.FlatAppearance.BorderSize = 0
+    $b.BackColor = $cardBg; $b.ForeColor = $accent; $b.Font = $f85
+    $b.Cursor = [System.Windows.Forms.Cursors]::Hand
+    return $b
+  }
+  $lnkDevAll = New-DevLink $UI.devAll
+  $lnkDevClear = New-DevLink $UI.devClear
+
+  $devFlow = New-Object System.Windows.Forms.FlowLayoutPanel
+  $devFlow.FlowDirection = [System.Windows.Forms.FlowDirection]::LeftToRight
+  $devFlow.WrapContents = $true; $devFlow.AutoScroll = $true
+  $devFlow.Padding = Pad 0 0 0 0; $devFlow.BackColor = $cardBg
+
+  $devPanel.Controls.AddRange(@($devTitleLbl, $txtDevSearch, $btnDevScan, $devActiveLbl, $devCountLbl, $lnkDevAll, $lnkDevClear, $devFlow))
+  $body.Controls.Add($devPanel)
+
+  $script:devItems = New-Object System.Collections.ArrayList
+  $script:devAdb = ''
+
+  function Update-DevCounters {
+    $sel = @($script:devItems | Where-Object { $_.checked })
+    $n = $script:devItems.Count
+    $devCountLbl.Text = $UI.devCount -f $sel.Count, $n
+    $active = $UI.devActiveNone
+    if ($n -gt 0) {
+      if ($sel.Count -eq $n) { $active = $UI.devActiveAll }
+      elseif ($sel.Count -gt 0) { $active = (($sel | ForEach-Object { $_.label }) -join [string]$UI.sep) }
+    }
+    $devActiveLbl.Text = $UI.devActive -f $active
+  }
+
+  function Save-DevSelection {
+    $sel = @($script:devItems | Where-Object { $_.checked } | ForEach-Object { $_.serial })
+    if ($script:devItems.Count -gt 0 -and $sel.Count -eq $script:devItems.Count) { $sel = @() }
+    try { HG-Write-Saved $SELFILE $sel } catch { Log ('save selection failed: ' + $_.Exception.Message) }
+    Update-DevCounters
+  }
+
+  function Find-DevCard($ctrl) {
+    $p = $ctrl.Parent
+    while ($null -ne $p) {
+      if ($p.Tag -is [hashtable] -and $p.Tag.ContainsKey('devItem')) { return $p }
+      $p = $p.Parent
+    }
+    return $null
+  }
+
+  function Toggle-DevItem($it, $card) {
+    if ($null -eq $it -or $null -eq $card) { return }
+    $it.checked = -not [bool]$it.checked
+    $card.BackColor = $(if ($it.checked) { $devSelBg } else { $cardBg })
+    $card.Invalidate(); $card.Tag.cb.Invalidate(); $card.Tag.ic.Invalidate()
+    Save-DevSelection
+  }
+
+  function New-DevCard($it, [int]$cardW) {
+    $card = New-Object System.Windows.Forms.Panel
+    $card.Size = Sz $cardW (Px 58)
+    $card.Margin = Pad 0 0 (Px 10) (Px 10)
+    $card.BackColor = $(if ($it.checked) { $devSelBg } else { $cardBg })
+    $card.Add_Paint({
+      param($s, $e)
+      $e.Graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+      $pen = New-Object System.Drawing.Pen($(if ($s.Tag.devItem.checked) { $devSelLine } else { $line }), 1)
+      $e.Graphics.DrawRectangle($pen, 0, 0, $s.Width - 1, $s.Height - 1)
+      $pen.Dispose()
+    })
+    $cb = New-Object System.Windows.Forms.Panel
+    $cb.Size = Sz (Px 18) (Px 18); $cb.Location = (Pt (Px 10) (Px 20)); $cb.Tag = $it
+    $cb.Add_Paint({
+      param($s, $e)
+      $g = $e.Graphics; $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+      $on = [bool]$s.Tag.checked
+      $br = New-Object System.Drawing.SolidBrush($(if ($on) { $accent } else { $cardBg }))
+      $g.FillRectangle($br, 0, 0, $s.Width - 1, $s.Height - 1); $br.Dispose()
+      $pen = New-Object System.Drawing.Pen($(if ($on) { $accent } else { $lineBtn }), 1)
+      $g.DrawRectangle($pen, 0, 0, $s.Width - 1, $s.Height - 1); $pen.Dispose()
+      if ($on) {
+        $wp = New-Object System.Drawing.Pen($cardBg, 2)
+        $pts = [System.Drawing.Point[]]@(
+          (New-Object System.Drawing.Point((Px 4), (Px 9))),
+          (New-Object System.Drawing.Point((Px 7), (Px 12))),
+          (New-Object System.Drawing.Point((Px 13), (Px 6)))
+        )
+        $g.DrawLines($wp, $pts); $wp.Dispose()
+      }
+    })
+    $ic = New-Object System.Windows.Forms.Panel
+    $ic.Size = Sz (Px 28) (Px 28); $ic.Location = (Pt (Px 34) (Px 15)); $ic.Tag = $it
+    $ic.Add_Paint({
+      param($s, $e)
+      $g = $e.Graphics; $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+      $item = $s.Tag
+      $br = New-Object System.Drawing.SolidBrush($(if ($item.online) { $devTagBg } else { $disBg }))
+      $g.FillRectangle($br, 0, 0, $s.Width, $s.Height); $br.Dispose()
+      $pen = New-Object System.Drawing.Pen($(if ($item.online) { $accent } else { $devOff }), 1.4)
+      if ($item.kind -eq 'pc') {
+        $g.DrawRectangle($pen, (Px 6), (Px 7), (Px 16), (Px 12))
+        $g.DrawLine($pen, (Px 14), (Px 19), (Px 14), (Px 22))
+        $g.DrawLine($pen, (Px 10), (Px 22), (Px 18), (Px 22))
+      } elseif ($item.kind -eq 'phone') {
+        $g.DrawRectangle($pen, (Px 9), (Px 5), (Px 10), (Px 18))
+        $g.DrawLine($pen, (Px 12), (Px 20), (Px 16), (Px 20))
+      } else {
+        $g.DrawRectangle($pen, (Px 7), (Px 6), (Px 14), (Px 16))
+        $g.DrawLine($pen, (Px 12), (Px 20), (Px 16), (Px 20))
+      }
+      $pen.Dispose()
+    })
+    $info = New-Object System.Windows.Forms.Panel
+    $info.Location = (Pt (Px 70) (Px 8)); $info.Size = Sz ($cardW - (Px 80)) (Px 42); $info.Tag = $it
+    $nm = New-Object System.Windows.Forms.Label
+    $nm.Text = $it.label; $nm.Font = $f95b
+    $nm.ForeColor = $(if ($it.online) { $text } else { $sub })
+    $nm.Location = (Pt 0 0); $nm.Size = Sz $info.Width (Px 20); $nm.Tag = $it
+    $sr = New-Object System.Windows.Forms.Label
+    $sr.Text = $it.status; $sr.Font = $f85; $sr.AutoEllipsis = $true
+    $sr.ForeColor = $(if ($it.online) { $devOk } else { $devOff })
+    $sr.Location = (Pt 0 (Px 22)); $sr.Size = Sz $info.Width (Px 18); $sr.Tag = $it
+    $info.Controls.AddRange(@($nm, $sr))
+    $card.Tag = @{ devItem = $it; cb = $cb; ic = $ic }
+    $card.Controls.AddRange(@($cb, $ic, $info))
+    $card.Add_Click({ param($s, $e) Toggle-DevItem $s.Tag.devItem $s })
+    foreach ($ch in @($cb, $ic, $info, $nm, $sr)) {
+      $ch.Add_Click({ param($s, $e) Toggle-DevItem $s.Tag (Find-DevCard $s) })
+    }
+    return $card
+  }
+
+  function Rebuild-DevList {
+    foreach ($c in @($devFlow.Controls)) { try { $c.Dispose() } catch {} }
+    $devFlow.Controls.Clear()
+    $q = $txtDevSearch.Text.Trim()
+    if ($q -eq $UI.devHintSearch) { $q = '' }
+    $shown = @($script:devItems | Where-Object {
+      ($q -eq '') -or ($_.label -like ('*' + $q + '*')) -or ($_.serial -like ('*' + $q + '*'))
+    })
+    if ($shown.Count -eq 0) {
+      $msg = New-Object System.Windows.Forms.Label
+      $msg.Text = $(if ($script:devItems.Count -eq 0) { $UI.devEmpty } else { $UI.devNoMatch })
+      $msg.Font = $f85; $msg.ForeColor = $devOff; $msg.AutoSize = $true
+      $msg.Margin = Pad (Px 4) (Px 28) 0 0
+      $devFlow.Controls.Add($msg)
+      Update-DevCounters
+      return
+    }
+    $cardW = Px 268
+    foreach ($it in $shown) { $devFlow.Controls.Add((New-DevCard $it $cardW)) }
+    Update-DevCounters
+  }
+
+  function Refresh-Devices {
+    if (-not (Get-Command HG-Scan-Devices -ErrorAction SilentlyContinue)) { return }
+    if (-not $script:devAdb) { $script:devAdb = HG-Find-Adb }
+    $saved = @(HG-Read-Saved $SELFILE)
+    $items = @(HG-Scan-Devices $script:devAdb $HGDIR $saved $UI)
+    $script:devItems = New-Object System.Collections.ArrayList
+    foreach ($it in $items) { [void]$script:devItems.Add($it) }
+    Rebuild-DevList
+  }
+
+  $txtDevSearch.Add_TextChanged({ param($s, $e) Rebuild-DevList })
+  $btnDevScan.Add_Click({
+    param($s, $e)
+    $s.Text = $UI.devScanning; $s.Enabled = $false; $form.Refresh()
+    try { Refresh-Devices } catch { Log ('scan devices failed: ' + $_.Exception.Message) }
+    $s.Text = $UI.devScan; $s.Enabled = $true
+    Rebuild-DevList
+  })
+  $lnkDevAll.Add_Click({
+    param($s, $e)
+    foreach ($it in $script:devItems) { $it.checked = $true }
+    Rebuild-DevList; Save-DevSelection
+  })
+  $lnkDevClear.Add_Click({
+    param($s, $e)
+    foreach ($it in $script:devItems) { $it.checked = $false }
+    Rebuild-DevList; Save-DevSelection
+  })
+
   function New-ActBtn([string]$caption, [int]$btnW, [bool]$primary, $tagObj) {
     $b = New-Object System.Windows.Forms.Button
     $b.Text = $caption; $b.Size = Sz (Px $btnW) (Px 32)
@@ -394,15 +606,6 @@ try {
       $row.Location = (Pt (Px 16) (Px 98)); $row.Size = Sz (Px 408) (Px 34)
       $row.WrapContents = $false; $row.AutoScroll = $false; $row.Padding = Pad 0 0 0 0
       $bToggle = New-ActBtn $UI.start 96 $true $f
-      $bSelect = $null
-      if ($f.selectLabel) {
-        $bSelect = New-ActBtn $f.selectLabel 64 $false $f
-        $bSelect.Add_Click({
-          param($sender, $e)
-          Invoke-Select $sender.Tag
-        })
-        $row.Controls.Add($bSelect)
-      }
       $bOpen = New-ActBtn $UI.openDir 88 $false $f
       $bLog = New-ActBtn $UI.log 64 $false $f
       $bToggle.Add_Click({
@@ -431,8 +634,9 @@ try {
       $card.Controls.AddRange(@($nameLbl, $groupLbl, $descLbl, $dot, $badge, $row))
       $body.Controls.Add($card)
       $script:cardRefs += $card
-      $f.ui = @{ card = $card; name = $nameLbl; group = $groupLbl; desc = $descLbl; row = $row; dot = $dot; badge = $badge; toggleBtn = $bToggle; selectBtn = $bSelect }
+      $f.ui = @{ card = $card; name = $nameLbl; group = $groupLbl; desc = $descLbl; row = $row; dot = $dot; badge = $badge; toggleBtn = $bToggle }
     }
+    Size-Form
     Layout-All
     if ($script:features.Count -gt 0 -and -not $script:selected) { $script:selected = $script:features[0] }
     Update-Cards
@@ -463,7 +667,28 @@ try {
       $u.desc.Size = Sz $inner (Px 20)
       $u.row.Size = Sz $inner (Px 34)
     }
-    $logY = (Px 16) + $rows * $stride + (Px 8)
+    $devTop = (Px 16) + $rows * $stride + (Px 8)
+    $devH = Px 158
+    $devPanel.Location = (Pt (Px 16) $devTop)
+    $devPanel.Size = Sz $avail $devH
+    $dw = $devPanel.ClientSize.Width
+    $btnDevScan.Location = (Pt ($dw - (Px 16) - $btnDevScan.Width) (Px 8))
+    $searchW = [Math]::Min((Px 190), ($dw - (Px 16) - $btnDevScan.Width - (Px 8) - (Px 175)))
+    if ($searchW -lt (Px 110)) { $searchW = Px 110 }
+    $txtDevSearch.Location = (Pt ($btnDevScan.Left - (Px 8) - $searchW) (Px 8))
+    $txtDevSearch.Size = Sz $searchW (Px 28)
+    $devTitleLbl.Location = (Pt (Px 16) (Px 11))
+    $devActiveLbl.Location = (Pt (Px 16) (Px 45))
+    $lnkDevClear.Location = (Pt ($dw - (Px 16) - $lnkDevClear.Width) (Px 43))
+    $lnkDevAll.Location = (Pt ($lnkDevClear.Left - (Px 8) - $lnkDevAll.Width) (Px 43))
+    $devCountLbl.Size = Sz (Px 110) (Px 22)
+    $devCountLbl.Location = (Pt ($lnkDevAll.Left - (Px 8) - $devCountLbl.Width) (Px 43))
+    $devActiveLbl.MaximumSize = Sz ($lnkDevAll.Left - (Px 32)) (Px 20)
+    $devActiveLbl.AutoEllipsis = $true
+    $devFlow.Location = (Pt (Px 16) (Px 72))
+    $devFlow.Size = Sz ($dw - (Px 32)) ($devH - (Px 80))
+
+    $logY = $devTop + $devH + (Px 8)
     $logBoxY = $logY + (Px 26)
     $logLabel.Location = (Pt (Px 16) $logY)
     $logLabel.Size = Sz $avail (Px 20)
@@ -549,12 +774,6 @@ try {
         param($sender, $e)
         Invoke-Toggle $sender.Tag
       })
-      if ($f.selectLabel) {
-        $si = New-Object System.Windows.Forms.ToolStripMenuItem($f.selectLabel)
-        $si.Tag = $f
-        $si.Add_Click({ param($sender, $e) Invoke-Select $sender.Tag })
-        [void]$mi.DropDownItems.Add($si)
-      }
       [void]$menu.Items.Add($mi)
     }
     [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
@@ -677,6 +896,14 @@ try {
   $script:selected = $null
   $script:lastSig = ''
   Build-Cards
+  if ($DemoDevices) {
+    [void]$script:devItems.Add([pscustomobject]@{ serial = '127.0.0.1:5555'; label = [string]$UI.emulator; kind = 'pc'; online = $true; checked = $true; status = '127.0.0.1:5555' + $UI.sep + $UI.online })
+    [void]$script:devItems.Add([pscustomobject]@{ serial = '192.168.31.55:37011'; label = 'Redmi_K70'; kind = 'tablet'; online = $true; checked = $true; status = '192.168.31.55:37011' + $UI.sep + $UI.wireless })
+    [void]$script:devItems.Add([pscustomobject]@{ serial = 'USB123456'; label = 'iPad_Air'; kind = 'phone'; online = $false; checked = $false; status = 'USB123456' + $UI.sep + $UI.offline })
+    Rebuild-DevList
+  } else {
+    try { Refresh-Devices } catch { Log ('initial device scan failed: ' + $_.Exception.Message) }
+  }
   Refresh-All
   $script:timer = New-Object System.Windows.Forms.Timer
   $script:timer.Interval = 3000
