@@ -46,5 +46,8 @@
   "wireless": "无线在线",
   "offline": "离线（已保存勾选）",
   "usb": "USB",
-  "sep": " · "
+  "sep": " · ",
+  "featSection": "功能",
+  "featMeta": "{0} 个功能 · {1} 运行中",
+  "logRecent": "最近 60 行"
 }

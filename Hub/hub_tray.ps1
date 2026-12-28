@@ -1,7 +1,6 @@
 # uFrog Toys - Windows Tray UI (PowerShell 5.1 + WinForms, pure ASCII + CRLF only)
-# Layout follows the 480x560 logical spec: header 68, card padding 16.
-# Process is DPI-aware; geometry scales with system DPI while font sizes stay in points.
-# All containers use explicit sizes + Dock (no AutoSize on Dock-based containers).
+# Visual system: 12px surface radius, 10px card radius, 8px control radius,
+# 1px #E8EBF0 borders on every surface, accents reserved for primary actions and selection.
 param([switch]$TrayOnly, [switch]$SelfShot, [switch]$DemoDevices)
 $ErrorActionPreference = 'Stop'
 
@@ -19,8 +18,6 @@ public static class HubDpi {
 '@
 }
 [void][HubDpi]::SetProcessDPIAware()
-# Give the tray app its own taskbar identity, otherwise Windows shows the host
-# powershell.exe icon on the taskbar button instead of our embedded form icon.
 try { [void][HubDpi]::SetCurrentProcessExplicitAppUserModelID('Ufrog.Toys') } catch {}
 $script:scale = 1.0
 try { $script:scale = [Math]::Max(1.0, [HubDpi]::GetDpiForSystem() / 96.0) } catch {
@@ -61,28 +58,32 @@ try {
       [Convert]::ToInt32($hex.Substring(3, 2), 16),
       [Convert]::ToInt32($hex.Substring(5, 2), 16))
   }
-  $bg = Col '#F7F8FC'
+  # Palette (matches the Ardot prototype)
+  $bg = Col '#F5F7FB'
   $cardBg = Col '#FFFFFF'
-  $line = Col '#E5E7EB'
-  $lineBtn = Col '#DADCE0'
+  $line = Col '#E8EBF0'
+  $lineBtn = Col '#DCE1E8'
   $text = Col '#202124'
   $sub = Col '#5F6368'
   $bodyText = Col '#3C4043'
   $ok = Col '#1E8E3E'
   $off = Col '#9AA0A6'
   $accent = Col '#1A73E8'
-  $tagBg = Col '#EEF2F9'
+  $tagBg = Col '#F1F3F6'
+  $iconBg = Col '#EEF4FF'
   $disBg = Col '#F1F3F4'
-  $logBg = Col '#14191F'
-  $logFg = Col '#D7DEE8'
+  $ctlBg = Col '#F7F9FC'
+  $logBg = Col '#F7F9FC'
+  $logFg = Col '#5F6368'
 
   # Font sizes are in points; WinForms scales them with DPI automatically.
-  $f10b = New-Object System.Drawing.Font('Microsoft YaHei UI', 13, [System.Drawing.FontStyle]::Bold)
+  $f16b = New-Object System.Drawing.Font('Microsoft YaHei UI', 13, [System.Drawing.FontStyle]::Bold)
+  $f13b = New-Object System.Drawing.Font('Microsoft YaHei UI', 11.5, [System.Drawing.FontStyle]::Bold)
+  $f12b = New-Object System.Drawing.Font('Microsoft YaHei UI', 11, [System.Drawing.FontStyle]::Bold)
+  $f95b = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5, [System.Drawing.FontStyle]::Bold)
   $f9 = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5)
   $f85 = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
-  $f11b = New-Object System.Drawing.Font('Microsoft YaHei UI', 11.5, [System.Drawing.FontStyle]::Bold)
-  $f95b = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5, [System.Drawing.FontStyle]::Bold)
-  $flog = New-Object System.Drawing.Font('Consolas', 9.5)
+  $flog = New-Object System.Drawing.Font('Consolas', 9)
 
   function Pt([int]$x, [int]$y) { return (New-Object System.Drawing.Point($x, $y)) }
   function Sz([int]$w, [int]$h) { return (New-Object System.Drawing.Size($w, $h)) }
@@ -114,8 +115,35 @@ try {
     $c.Add_Resize($cb)
   }
 
-  # Single button system: same font, height, corner radius, border, padding and
-  # cursor everywhere. Only role changes (primary / secondary / disabled).
+  # Shared rounded surface with 1px painted border (Region clips the corners).
+  # Global scope: the closure created by GetNewClosure has its own $script: scope.
+  $global:UFrogSurfaceBorders = @{}
+  function New-RoundSurface([int]$r, [string]$borderHex, [string]$fillHex) {
+    $p = New-Object System.Windows.Forms.Panel
+    $p.BackColor = Col $fillHex
+    $p.BorderStyle = 'None'
+    $global:UFrogSurfaceBorders[$p] = Col $borderHex
+    Bind-Round $p $r
+    $paint = {
+      param($s, $e)
+      $c = $global:UFrogSurfaceBorders[$s]
+      if ($null -eq $c -or $s.Width -le 1 -or $s.Height -le 1) { return }
+      $e.Graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+      $path = Round-Path ($s.Width - 1) ($s.Height - 1) $r
+      $pen = New-Object System.Drawing.Pen($c, 1)
+      $e.Graphics.DrawPath($pen, $path)
+      $pen.Dispose(); $path.Dispose()
+    }.GetNewClosure()
+    $p.Add_Paint($paint)
+    return $p
+  }
+  function Style-RoundSurface($p, [string]$borderHex, [string]$fillHex) {
+    $global:UFrogSurfaceBorders[$p] = Col $borderHex
+    $p.BackColor = Col $fillHex
+    $p.Invalidate()
+  }
+
+  # One button system: 30px height, 8px radius, 1px painted border, same font.
   $btnRadius = Px 8
   $btnHover = Col '#E9F0FB'
   $btnPress = Col '#DCE7F8'
@@ -285,7 +313,6 @@ try {
   }
   function Do-Stop($f) {
     try {
-      # Fire-and-forget: the UI stays responsive and polls until the process is gone.
       $a = Arg-Str $f.stopArgs
       if ($a) { Start-Process -FilePath $f.stopCmd -ArgumentList $a -WorkingDirectory $f.dir -WindowStyle Hidden }
       else { Start-Process -FilePath $f.stopCmd -WorkingDirectory $f.dir -WindowStyle Hidden }
@@ -340,8 +367,8 @@ try {
   $form.Text = $UI.title
   $form.Icon = Get-AppIcon
   $form.ShowIcon = $true
-  $form.Width = (Px 480); $form.Height = (Px 700)
-  $form.MinimumSize = Sz (Px 440) (Px 560)
+  $form.Width = (Px 924); $form.Height = (Px 700)
+  $form.MinimumSize = Sz (Px 680) (Px 620)
   $form.StartPosition = 'CenterScreen'
   $form.BackColor = $bg
   $form.Font = $f9
@@ -351,11 +378,9 @@ try {
   $header = New-Object System.Windows.Forms.Panel
   $header.BackColor = $cardBg
 
-  $logo = New-Object System.Windows.Forms.Panel
-  $logo.Size = Sz (Px 32) (Px 32); $logo.Location = (Pt (Px 18) (Px 18))
-  $logo.BackColor = $accent
-  Set-Round $logo (Px 9)
-  foreach ($spec in @(@(8, 9, 16), @(8, 15, 16), @(8, 21, 10))) {
+  $logo = New-RoundSurface (Px 9) '#1A73E8' '#1A73E8'
+  $logo.Size = Sz (Px 34) (Px 34); $logo.Location = (Pt (Px 18) (Px 17))
+  foreach ($spec in @(@(9, 10, 16), @(9, 17, 16), @(9, 24, 10))) {
     $bar = New-Object System.Windows.Forms.Panel
     $bar.Size = Sz (Px $spec[2]) (Px 3); $bar.Location = (Pt (Px $spec[0]) (Px $spec[1]))
     $bar.BackColor = $cardBg
@@ -363,18 +388,17 @@ try {
   }
 
   $titleLbl = New-Object System.Windows.Forms.Label
-  $titleLbl.Text = $UI.title; $titleLbl.Font = $f10b; $titleLbl.ForeColor = $text
-  $titleLbl.Location = (Pt (Px 60) (Px 14)); $titleLbl.AutoSize = $true
+  $titleLbl.Text = $UI.title; $titleLbl.Font = $f16b; $titleLbl.ForeColor = $text
+  $titleLbl.Location = (Pt (Px 64) (Px 13)); $titleLbl.AutoSize = $true
 
   $subLbl = New-Object System.Windows.Forms.Label
   $subLbl.Text = $UI.subtitle; $subLbl.Font = $f85; $subLbl.ForeColor = $sub
-  $subLbl.Location = (Pt (Px 60) (Px 40)); $subLbl.AutoSize = $true
+  $subLbl.Location = (Pt (Px 64) (Px 42)); $subLbl.AutoSize = $true
 
-  $btnRefresh = New-UiButton $UI.refresh 58 28 'secondary'
-
+  $btnRefresh = New-UiButton $UI.refresh 64 30 'secondary'
   $chkStartup = New-Object System.Windows.Forms.CheckBox
   $chkStartup.Text = $UI.startup; $chkStartup.AutoSize = $true
-  $chkStartup.Font = $f95b; $chkStartup.ForeColor = $bodyText
+  $chkStartup.Font = $f9; $chkStartup.ForeColor = $bodyText
   $header.Controls.AddRange(@($logo, $titleLbl, $subLbl, $btnRefresh, $chkStartup))
   $form.Controls.Add($header)
 
@@ -384,63 +408,80 @@ try {
 
   $body = New-Object System.Windows.Forms.Panel
   $body.BackColor = $bg
-
-  $logLabel = New-Object System.Windows.Forms.Label
-  $logLabel.ForeColor = $sub; $logLabel.Font = $f85
-  $logBox = New-Object System.Windows.Forms.TextBox
-  $logBox.Multiline = $true; $logBox.ReadOnly = $true
-  $logBox.BackColor = $logBg; $logBox.ForeColor = $logFg; $logBox.Font = $flog
-  $logBox.BorderStyle = 'None'; $logBox.ScrollBars = 'Both'
-  $logBox.Padding = Pad (Px 12) (Px 12) (Px 12) (Px 12)
-
-  $body.Controls.AddRange(@($logLabel, $logBox))
   $form.Controls.Add($body)
 
-  # ---- Inline device manager on the first page ----
-  $devSelBg = Col '#F5F9FF'
-  $devSelLine = Col '#B6D4FA'
-  $devOk = Col '#1E8E3E'
-  $devOff = Col '#9AA0A6'
-  $devTagBg = Col '#EEF2F9'
+  # ---- Feature section header ----
+  $featTitleLbl = New-Object System.Windows.Forms.Label
+  $featTitleLbl.Text = $UI.featSection; $featTitleLbl.Font = $f95b; $featTitleLbl.ForeColor = $text
+  $featTitleLbl.AutoSize = $true
+  $featMetaLbl = New-Object System.Windows.Forms.Label
+  $featMetaLbl.Font = $f85; $featMetaLbl.ForeColor = $off
+  $featMetaLbl.AutoSize = $true
 
-  $devPanel = New-Object System.Windows.Forms.Panel
-  $devPanel.BorderStyle = 'FixedSingle'; $devPanel.BackColor = $cardBg
-
+  # ---- Inline device manager ----
+  $devPanel = New-RoundSurface (Px 12) '#E8EBF0' '#FFFFFF'
   $devTitleLbl = New-Object System.Windows.Forms.Label
-  $devTitleLbl.Text = $UI.devTitle; $devTitleLbl.Font = $f95b
+  $devTitleLbl.Text = $UI.devTitle; $devTitleLbl.Font = $f12b
   $devTitleLbl.ForeColor = $text; $devTitleLbl.AutoSize = $true
 
+  $activeBar = New-RoundSurface (Px 8) '#F0F6FF' '#F0F6FF'
+  $devActiveLbl = New-Object System.Windows.Forms.Label
+  $devActiveLbl.Font = $f85; $devActiveLbl.ForeColor = $accent
+  $devActiveLbl.AutoSize = $false
+  $activeBar.Controls.Add($devActiveLbl)
+
   $txtDevSearch = New-Object System.Windows.Forms.TextBox
-  $txtDevSearch.AutoSize = $false; $txtDevSearch.BorderStyle = 'FixedSingle'
-  $txtDevSearch.BackColor = $bg; $txtDevSearch.ForeColor = $devOff; $txtDevSearch.Font = $f85
+  $txtDevSearch.AutoSize = $false; $txtDevSearch.BorderStyle = 'None'
+  $txtDevSearch.BackColor = $ctlBg; $txtDevSearch.ForeColor = $off; $txtDevSearch.Font = $f85
   $txtDevSearch.Text = $UI.devHintSearch
   $txtDevSearch.Add_Enter({ param($s, $e) if ($s.Text -eq $UI.devHintSearch) { $s.Text = ''; $s.ForeColor = $text } })
   $txtDevSearch.Add_Leave({
     param($s, $e)
-    if ([string]::IsNullOrWhiteSpace($s.Text)) { $s.Text = $UI.devHintSearch; $s.ForeColor = $devOff }
+    if ([string]::IsNullOrWhiteSpace($s.Text)) { $s.Text = $UI.devHintSearch; $s.ForeColor = $off }
+  })
+  Bind-Round $txtDevSearch (Px 8)
+  $txtDevSearch.Add_Paint({
+    param($s, $e)
+    if ($s.Width -le 1 -or $s.Height -le 1) { return }
+    $e.Graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $p = Round-Path ($s.Width - 1) ($s.Height - 1) (Px 8)
+    $pen = New-Object System.Drawing.Pen($lineBtn, 1)
+    $e.Graphics.DrawPath($pen, $p)
+    $pen.Dispose(); $p.Dispose()
   })
 
-  $btnDevScan = New-UiButton $UI.devScan 100 28 'primary'
-
-  $devActiveLbl = New-Object System.Windows.Forms.Label
-  $devActiveLbl.Font = $f85; $devActiveLbl.ForeColor = $sub; $devActiveLbl.AutoSize = $true
-
+  $btnDevScan = New-UiButton $UI.devScan 100 30 'secondary'
   $devCountLbl = New-Object System.Windows.Forms.Label
-  $devCountLbl.Font = $f85; $devCountLbl.ForeColor = $bodyText
+  $devCountLbl.Font = $f85; $devCountLbl.ForeColor = $sub
   $devCountLbl.AutoSize = $false; $devCountLbl.TextAlign = [System.Drawing.ContentAlignment]::MiddleRight
-
-  $lnkDevAll = New-UiButton $UI.devAll 52 28 'secondary'
-  $lnkDevClear = New-UiButton $UI.devClear 52 28 'secondary'
-  $lnkDevAll.Margin = Pad 0 0 (Px 8) 0
-  $lnkDevClear.Margin = Pad 0 0 0 0
+  $lnkDevAll = New-UiButton $UI.devAll 52 30 'secondary'
+  $lnkDevClear = New-UiButton $UI.devClear 52 30 'secondary'
 
   $devFlow = New-Object System.Windows.Forms.FlowLayoutPanel
   $devFlow.FlowDirection = [System.Windows.Forms.FlowDirection]::LeftToRight
   $devFlow.WrapContents = $true; $devFlow.AutoScroll = $true
   $devFlow.Padding = Pad 0 0 0 0; $devFlow.BackColor = $cardBg
 
-  $devPanel.Controls.AddRange(@($devTitleLbl, $txtDevSearch, $btnDevScan, $devActiveLbl, $devCountLbl, $lnkDevAll, $lnkDevClear, $devFlow))
-  $body.Controls.Add($devPanel)
+  $devPanel.Controls.AddRange(@($devTitleLbl, $devCountLbl, $lnkDevAll, $lnkDevClear,
+    $activeBar, $txtDevSearch, $btnDevScan, $devFlow))
+  $body.Controls.AddRange(@($featTitleLbl, $featMetaLbl, $devPanel))
+
+  # ---- Log panel (light surface, same design language) ----
+  $logPanel = New-RoundSurface (Px 12) '#E8EBF0' '#FFFFFF'
+  $logLabel = New-Object System.Windows.Forms.Label
+  $logLabel.ForeColor = $sub; $logLabel.Font = $f95b; $logLabel.AutoSize = $true
+  $logRecent = New-Object System.Windows.Forms.Label
+  $logRecent.Text = $UI.logRecent; $logRecent.ForeColor = $off; $logRecent.Font = $f85
+  $logRecent.AutoSize = $true
+
+  $logBox = New-Object System.Windows.Forms.TextBox
+  $logBox.Multiline = $true; $logBox.ReadOnly = $true
+  $logBox.BackColor = $logBg; $logBox.ForeColor = $logFg; $logBox.Font = $flog
+  $logBox.BorderStyle = 'None'; $logBox.ScrollBars = 'Both'
+  $logBox.Padding = Pad (Px 10) (Px 10) (Px 10) (Px 10)
+  Bind-Round $logBox (Px 8)
+  $logPanel.Controls.AddRange(@($logLabel, $logRecent, $logBox))
+  $body.Controls.Add($logPanel)
 
   $script:devItems = New-Object System.Collections.ArrayList
   $script:devAdb = ''
@@ -476,33 +517,27 @@ try {
   function Toggle-DevItem($it, $card) {
     if ($null -eq $it -or $null -eq $card) { return }
     $it.checked = -not [bool]$it.checked
-    $card.BackColor = $(if ($it.checked) { $devSelBg } else { $cardBg })
-    $card.Invalidate(); $card.Tag.cb.Invalidate(); $card.Tag.ic.Invalidate()
+    if ($it.checked) { Style-RoundSurface $card '#B6D4FA' '#F5F9FF' }
+    else { Style-RoundSurface $card '#E8EBF0' '#FFFFFF' }
+    $card.Tag.cb.Invalidate(); $card.Tag.ic.Invalidate()
     Save-DevSelection
   }
 
   function New-DevCard($it, [int]$cardW) {
-    $card = New-Object System.Windows.Forms.Panel
-    $card.Size = Sz $cardW (Px 58)
+    $card = New-RoundSurface (Px 10) $(if ($it.checked) { '#B6D4FA' } else { '#E8EBF0' }) $(if ($it.checked) { '#F5F9FF' } else { '#FFFFFF' })
+    $card.Size = Sz $cardW (Px 62)
     $card.Margin = Pad 0 0 (Px 10) (Px 10)
-    $card.BackColor = $(if ($it.checked) { $devSelBg } else { $cardBg })
-    $card.Add_Paint({
-      param($s, $e)
-      $e.Graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-      $pen = New-Object System.Drawing.Pen($(if ($s.Tag.devItem.checked) { $devSelLine } else { $line }), 1)
-      $e.Graphics.DrawRectangle($pen, 0, 0, $s.Width - 1, $s.Height - 1)
-      $pen.Dispose()
-    })
     $cb = New-Object System.Windows.Forms.Panel
-    $cb.Size = Sz (Px 18) (Px 18); $cb.Location = (Pt (Px 10) (Px 20)); $cb.Tag = $it
+    $cb.Size = Sz (Px 18) (Px 18); $cb.Location = (Pt (Px 10) (Px 22)); $cb.Tag = $it
     $cb.Add_Paint({
       param($s, $e)
       $g = $e.Graphics; $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
       $on = [bool]$s.Tag.checked
+      $p = Round-Path ($s.Width - 1) ($s.Height - 1) (Px 5)
       $br = New-Object System.Drawing.SolidBrush($(if ($on) { $accent } else { $cardBg }))
-      $g.FillRectangle($br, 0, 0, $s.Width - 1, $s.Height - 1); $br.Dispose()
+      $g.FillPath($br, $p); $br.Dispose()
       $pen = New-Object System.Drawing.Pen($(if ($on) { $accent } else { $lineBtn }), 1)
-      $g.DrawRectangle($pen, 0, 0, $s.Width - 1, $s.Height - 1); $pen.Dispose()
+      $g.DrawPath($pen, $p); $pen.Dispose(); $p.Dispose()
       if ($on) {
         $wp = New-Object System.Drawing.Pen($cardBg, 2)
         $pts = [System.Drawing.Point[]]@(
@@ -514,37 +549,38 @@ try {
       }
     })
     $ic = New-Object System.Windows.Forms.Panel
-    $ic.Size = Sz (Px 28) (Px 28); $ic.Location = (Pt (Px 34) (Px 15)); $ic.Tag = $it
+    $ic.Size = Sz (Px 28) (Px 28); $ic.Location = (Pt (Px 34) (Px 17)); $ic.Tag = $it
     $ic.Add_Paint({
       param($s, $e)
       $g = $e.Graphics; $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
       $item = $s.Tag
-      $br = New-Object System.Drawing.SolidBrush($(if ($item.online) { $devTagBg } else { $disBg }))
-      $g.FillRectangle($br, 0, 0, $s.Width, $s.Height); $br.Dispose()
-      $pen = New-Object System.Drawing.Pen($(if ($item.online) { $accent } else { $devOff }), 1.4)
+      $p = Round-Path $s.Width $s.Height (Px 8)
+      $br = New-Object System.Drawing.SolidBrush($(if ($item.checked) { $cardBg } else { $ctlBg }))
+      $g.FillPath($br, $p); $br.Dispose(); $p.Dispose()
+      $pen = New-Object System.Drawing.Pen($(if ($item.online) { $accent } else { $off }), 1.4)
       if ($item.kind -eq 'pc') {
-        $g.DrawRectangle($pen, (Px 6), (Px 7), (Px 16), (Px 12))
+        $g.DrawRectangle($pen, (Px 5), (Px 6), (Px 18), (Px 13))
         $g.DrawLine($pen, (Px 14), (Px 19), (Px 14), (Px 22))
-        $g.DrawLine($pen, (Px 10), (Px 22), (Px 18), (Px 22))
+        $g.DrawLine($pen, (Px 10.5), (Px 22), (Px 17.5), (Px 22))
       } elseif ($item.kind -eq 'phone') {
         $g.DrawRectangle($pen, (Px 9), (Px 5), (Px 10), (Px 18))
-        $g.DrawLine($pen, (Px 12), (Px 20), (Px 16), (Px 20))
+        $g.DrawLine($pen, (Px 12.5), (Px 20), (Px 15.5), (Px 20))
       } else {
-        $g.DrawRectangle($pen, (Px 7), (Px 6), (Px 14), (Px 16))
+        $g.DrawRectangle($pen, (Px 7), (Px 5), (Px 14), (Px 18))
         $g.DrawLine($pen, (Px 12), (Px 20), (Px 16), (Px 20))
       }
       $pen.Dispose()
     })
     $info = New-Object System.Windows.Forms.Panel
-    $info.Location = (Pt (Px 70) (Px 8)); $info.Size = Sz ($cardW - (Px 80)) (Px 42); $info.Tag = $it
+    $info.Location = (Pt (Px 70) (Px 9)); $info.Size = Sz ($cardW - (Px 80)) (Px 44); $info.Tag = $it
     $nm = New-Object System.Windows.Forms.Label
     $nm.Text = $it.label; $nm.Font = $f95b
     $nm.ForeColor = $(if ($it.online) { $text } else { $sub })
     $nm.Location = (Pt 0 0); $nm.Size = Sz $info.Width (Px 20); $nm.Tag = $it
     $sr = New-Object System.Windows.Forms.Label
     $sr.Text = $it.status; $sr.Font = $f85; $sr.AutoEllipsis = $true
-    $sr.ForeColor = $(if ($it.online) { $devOk } else { $devOff })
-    $sr.Location = (Pt 0 (Px 22)); $sr.Size = Sz $info.Width (Px 18); $sr.Tag = $it
+    $sr.ForeColor = $(if ($it.online) { $ok } else { $off })
+    $sr.Location = (Pt 0 (Px 21)); $sr.Size = Sz $info.Width (Px 18); $sr.Tag = $it
     $info.Controls.AddRange(@($nm, $sr))
     $card.Tag = @{ devItem = $it; cb = $cb; ic = $ic }
     $card.Controls.AddRange(@($cb, $ic, $info))
@@ -566,8 +602,8 @@ try {
     if ($shown.Count -eq 0) {
       $msg = New-Object System.Windows.Forms.Label
       $msg.Text = $(if ($script:devItems.Count -eq 0) { $UI.devEmpty } else { $UI.devNoMatch })
-      $msg.Font = $f85; $msg.ForeColor = $devOff; $msg.AutoSize = $true
-      $msg.Margin = Pad (Px 4) (Px 28) 0 0
+      $msg.Font = $f85; $msg.ForeColor = $off; $msg.AutoSize = $true
+      $msg.Margin = Pad (Px 4) (Px 20) 0 0
       $devFlow.Controls.Add($msg)
       Update-DevCounters
       return
@@ -607,7 +643,7 @@ try {
   })
 
   function New-ActBtn([string]$caption, [int]$btnW, [bool]$primary, $tagObj) {
-    $b = New-UiButton $caption $btnW 28 $(if ($primary) { 'primary' } else { 'secondary' })
+    $b = New-UiButton $caption $btnW 30 $(if ($primary) { 'primary' } else { 'secondary' })
     $b.Tag = $tagObj
     return $b
   }
@@ -619,44 +655,58 @@ try {
     $script:cardRefs = @()
     $script:features = @(Discover)
     foreach ($f in $script:features) {
-      $card = New-Object System.Windows.Forms.Panel
+      $card = New-RoundSurface (Px 12) '#E8EBF0' '#FFFFFF'
       $card.Size = Sz (Px 440) (Px 148)
-      $card.BorderStyle = 'FixedSingle'; $card.BackColor = $cardBg
+
+      $icBox = New-RoundSurface (Px 8) '#EEF4FF' '#EEF4FF'
+      $icBox.Size = Sz (Px 28) (Px 28); $icBox.Location = (Pt (Px 16) (Px 14))
+      $icBox.Tag = $(if ($f.id -eq 'topmost') { 'window' } else { 'phone' })
+      $icBox.Add_Paint({
+        param($s, $e)
+        $g = $e.Graphics; $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $pen = New-Object System.Drawing.Pen($accent, 1.5)
+        if ($s.Tag -eq 'window') {
+          $g.DrawRectangle($pen, (Px 5), (Px 7), (Px 18), (Px 13))
+          $g.DrawLine($pen, (Px 14), (Px 20), (Px 14), (Px 23))
+          $g.DrawLine($pen, (Px 10.5), (Px 23), (Px 17.5), (Px 23))
+        } else {
+          $g.DrawRectangle($pen, (Px 6), (Px 5), (Px 16), (Px 18))
+          $g.DrawLine($pen, (Px 11), (Px 14), (Px 17), (Px 14))
+        }
+        $pen.Dispose()
+      })
 
       $nameLbl = New-Object System.Windows.Forms.Label
-      $nameLbl.Text = $f.name; $nameLbl.Font = $f11b; $nameLbl.ForeColor = $text
-      $nameLbl.Location = (Pt (Px 16) (Px 12)); $nameLbl.Size = Sz (Px 280) (Px 24)
+      $nameLbl.Text = $f.name; $nameLbl.Font = $f13b; $nameLbl.ForeColor = $text
+      $nameLbl.Location = (Pt (Px 52) (Px 15)); $nameLbl.Size = Sz (Px 260) (Px 26)
       $nameLbl.AutoSize = $false
 
-      $groupLbl = New-Object System.Windows.Forms.Label
-      $groupLbl.Text = $f.group; $groupLbl.Font = $f85; $groupLbl.ForeColor = $sub
-      $groupLbl.Size = Sz (Px 64) (Px 24); $groupLbl.AutoSize = $false
-      $groupLbl.BackColor = $tagBg
-      $groupLbl.Padding = Pad (Px 6) (Px 3) (Px 6) (Px 3)
-      $groupLbl.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
+      $groupLbl = New-RoundSurface (Px 6) '#F1F3F6' '#F1F3F6'
+      $groupLbl.Size = Sz (Px 44) (Px 22)
+      $groupTxt = New-Object System.Windows.Forms.Label
+      $groupTxt.Text = $f.group; $groupTxt.Font = $f85; $groupTxt.ForeColor = $sub
+      $groupTxt.Dock = 'Fill'; $groupTxt.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
+      $groupLbl.Controls.Add($groupTxt)
 
       $descLbl = New-Object System.Windows.Forms.Label
       $descLbl.Text = $f.desc; $descLbl.Font = $f9; $descLbl.ForeColor = $sub
-      $descLbl.Location = (Pt (Px 16) (Px 42)); $descLbl.Size = Sz (Px 408) (Px 20)
+      $descLbl.Location = (Pt (Px 16) (Px 48)); $descLbl.Size = Sz (Px 408) (Px 20)
       $descLbl.AutoEllipsis = $true
 
       $dot = New-Object System.Windows.Forms.Panel
-      $dot.Size = Sz (Px 8) (Px 8); $dot.Location = (Pt (Px 16) (Px 75)); $dot.BackColor = $off
+      $dot.Size = Sz (Px 8) (Px 8); $dot.Location = (Pt (Px 16) (Px 79)); $dot.BackColor = $off
       Set-Round $dot (Px 4)
       $badge = New-Object System.Windows.Forms.Label
-      $badge.Font = $f9; $badge.AutoSize = $true
-      $badge.Location = (Pt (Px 30) (Px 70)); $badge.Text = $UI.stopped; $badge.ForeColor = $off
+      $badge.Font = $f85; $badge.AutoSize = $true
+      $badge.Location = (Pt (Px 30) (Px 74)); $badge.Text = $UI.stopped; $badge.ForeColor = $off
 
       $row = New-Object System.Windows.Forms.FlowLayoutPanel
-      $row.Location = (Pt (Px 16) (Px 98)); $row.Size = Sz (Px 408) (Px 34)
-      $row.WrapContents = $false; $row.AutoScroll = $false; $row.Padding = Pad 0 0 0 (Px 3)
+      $row.Location = (Pt (Px 16) (Px 102)); $row.Size = Sz (Px 408) (Px 30)
+      $row.WrapContents = $false; $row.AutoScroll = $false; $row.Padding = Pad 0 0 0 0
       $bToggle = New-ActBtn $UI.start 96 $true $f
-      $bOpen = New-ActBtn $UI.openDir 88 $false $f
+      $bOpen = New-ActBtn $UI.openDir 92 $false $f
       $bLog = New-ActBtn $UI.log 64 $false $f
-      $bToggle.Add_Click({
-        param($sender, $e)
-        Invoke-Toggle $sender.Tag
-      })
+      $bToggle.Add_Click({ param($sender, $e) Invoke-Toggle $sender.Tag })
       $bOpen.Add_Click({
         param($sender, $e)
         $d2 = $sender.Tag.dir
@@ -676,7 +726,7 @@ try {
       })
       $row.Controls.AddRange(@($bToggle, $bOpen, $bLog))
 
-      $card.Controls.AddRange(@($nameLbl, $groupLbl, $descLbl, $dot, $badge, $row))
+      $card.Controls.AddRange(@($icBox, $nameLbl, $groupLbl, $descLbl, $dot, $badge, $row))
       $body.Controls.Add($card)
       $script:cardRefs += $card
       $f.ui = @{ card = $card; name = $nameLbl; group = $groupLbl; desc = $descLbl; row = $row; dot = $dot; badge = $badge; toggleBtn = $bToggle }
@@ -700,47 +750,47 @@ try {
     $rows = [int][Math]::Ceiling($n / $cols)
     $cardW = [int][Math]::Floor(($avail - $gap * ($cols - 1)) / $cols)
     if ($cardW -lt (Px 200)) { $cardW = Px 200 }
-    $inner = $cardW - (Px 32)
     for ($i = 0; $i -lt $n; $i++) {
       $f = $script:features[$i]
       $u = $f.ui
       if (-not $u) { continue }
       $c = $i % $cols; $r = [int][Math]::Floor($i / $cols)
-      $u.card.Location = (Pt ((Px 16) + $c * ($cardW + $gap)) ((Px 16) + $r * $stride))
+      $u.card.Location = (Pt ((Px 16) + $c * ($cardW + $gap)) ((Px 44) + $r * $stride))
       $u.card.Size = Sz $cardW $cardH
-      $u.group.Location = (Pt ($cardW - (Px 16) - $u.group.Width) (Px 10))
-      $u.desc.Size = Sz $inner (Px 20)
-      $u.row.Size = Sz $inner (Px 34)
+      $u.group.Location = (Pt ($cardW - (Px 16) - $u.group.Width) (Px 17))
+      $u.desc.Size = Sz ($cardW - (Px 32)) (Px 20)
+      $u.row.Size = Sz ($cardW - (Px 32)) (Px 30)
     }
-    $devTop = (Px 16) + $rows * $stride + (Px 8)
-    $devH = Px 158
+    $devTop = (Px 44) + $rows * $stride
+    $devH = Px 220
     $devPanel.Location = (Pt (Px 16) $devTop)
     $devPanel.Size = Sz $avail $devH
     $dw = $devPanel.ClientSize.Width
-    $btnDevScan.Location = (Pt ($dw - (Px 16) - $btnDevScan.Width) (Px 8))
-    $searchW = [Math]::Min((Px 190), ($dw - (Px 16) - $btnDevScan.Width - (Px 8) - (Px 175)))
-    if ($searchW -lt (Px 110)) { $searchW = Px 110 }
-    $txtDevSearch.Location = (Pt ($btnDevScan.Left - (Px 8) - $searchW) (Px 8))
-    $txtDevSearch.Size = Sz $searchW (Px 28)
-    $devTitleLbl.Location = (Pt (Px 16) (Px 11))
-    $devActiveLbl.Location = (Pt (Px 16) (Px 45))
-    $lnkDevClear.Location = (Pt ($dw - (Px 16) - $lnkDevClear.Width) (Px 40))
-    $lnkDevAll.Location = (Pt ($lnkDevClear.Left - (Px 8) - $lnkDevAll.Width) (Px 40))
-    $devCountLbl.Size = Sz (Px 110) (Px 22)
-    $devCountLbl.Location = (Pt ($lnkDevAll.Left - (Px 8) - $devCountLbl.Width) (Px 43))
-    $devActiveLbl.MaximumSize = Sz ($lnkDevAll.Left - (Px 32)) (Px 20)
+    $devTitleLbl.Location = (Pt (Px 16) (Px 18))
+    $lnkDevClear.Location = (Pt ($dw - (Px 16) - $lnkDevClear.Width) (Px 16))
+    $lnkDevAll.Location = (Pt ($lnkDevClear.Left - (Px 8) - $lnkDevAll.Width) (Px 16))
+    $devCountLbl.Size = Sz (Px 110) (Px 30)
+    $devCountLbl.Location = (Pt ($lnkDevAll.Left - (Px 8) - $devCountLbl.Width) (Px 16))
+    $activeBar.Location = (Pt (Px 16) (Px 54))
+    $activeBar.Size = Sz ($dw - (Px 32)) (Px 30)
+    $devActiveLbl.Location = (Pt (Px 10) (Px 6))
+    $devActiveLbl.Size = Sz ($activeBar.Width - (Px 20)) (Px 18)
     $devActiveLbl.AutoEllipsis = $true
-    $devFlow.Location = (Pt (Px 16) (Px 72))
-    $devFlow.Size = Sz ($dw - (Px 32)) ($devH - (Px 80))
+    $btnDevScan.Location = (Pt ($dw - (Px 16) - $btnDevScan.Width) (Px 94))
+    $txtDevSearch.Location = (Pt (Px 16) (Px 94))
+    $txtDevSearch.Size = Sz ($btnDevScan.Left - (Px 8) - (Px 16)) (Px 30)
+    $devFlow.Location = (Pt (Px 16) (Px 134))
+    $devFlow.Size = Sz ($dw - (Px 32)) (Px 72)
 
-    $logY = $devTop + $devH + (Px 8)
-    $logBoxY = $logY + (Px 26)
-    $logLabel.Location = (Pt (Px 16) $logY)
-    $logLabel.Size = Sz $avail (Px 20)
-    $logBox.Location = (Pt (Px 16) $logBoxY)
-    $logH = $body.ClientSize.Height - $logBoxY - (Px 16)
-    if ($logH -lt (Px 80)) { $logH = Px 80 }
-    $logBox.Size = Sz $avail $logH
+    $logTop = $devTop + $devH + (Px 12)
+    $logPanel.Location = (Pt (Px 16) $logTop)
+    $logPanel.Size = Sz $avail ($body.ClientSize.Height - $logTop - (Px 16))
+    $lw = $logPanel.ClientSize.Width
+    $lh = $logPanel.ClientSize.Height
+    $logLabel.Location = (Pt (Px 14) (Px 14))
+    $logRecent.Location = (Pt ($lw - (Px 14) - $logRecent.Width) (Px 14))
+    $logBox.Location = (Pt (Px 14) (Px 38))
+    $logBox.Size = Sz ($lw - (Px 28)) ($lh - (Px 52))
   }
 
   function Size-Form {
@@ -751,7 +801,12 @@ try {
     $minW = Px 480; $maxW = Px 980
     if ($target -lt $minW) { $target = $minW }
     if ($target -gt $maxW) { $target = $maxW }
-    $form.Width = $target
+    if ($form.Width -lt $target) { $form.Width = $target }
+  }
+
+  function Update-FeatureMeta {
+    $run = @($script:features | Where-Object { $_.running }).Count
+    $featMetaLbl.Text = $UI.featMeta -f $script:features.Count, $run
   }
 
   function Layout-All {
@@ -762,8 +817,10 @@ try {
     $divider.Location = (Pt 0 $hh); $divider.Size = Sz $cw 1
     $by = $hh + 1
     $body.Location = (Pt 0 $by); $body.Size = Sz $cw ($ch - $by)
-    $chkStartup.Location = (Pt ($cw - (Px 132)) (Px 22))
-    $btnRefresh.Location = (Pt ($cw - (Px 222)) (Px 18))
+    $featTitleLbl.Location = (Pt (Px 16) (Px 16))
+    $featMetaLbl.Location = (Pt ($cw - (Px 16) - $featMetaLbl.Width) (Px 17))
+    $btnRefresh.Location = (Pt ($cw - (Px 16) - $btnRefresh.Width) (Px 19))
+    $chkStartup.Location = (Pt ($btnRefresh.Left - (Px 12) - $chkStartup.Width) (Px 25))
     Layout-Cards
   }
 
@@ -792,6 +849,7 @@ try {
       $u.toggleBtn.Enabled = $true
       Style-UiButton $u.toggleBtn 'primary'
     }
+    Update-FeatureMeta
   }
 
   function Update-Log {
@@ -816,10 +874,7 @@ try {
       $cap = $f.name + ' - ' + $(if ($f.running) { $UI.menuStop } else { $UI.menuStart })
       $mi = New-Object System.Windows.Forms.ToolStripMenuItem($cap)
       $mi.Tag = $f
-      $mi.Add_Click({
-        param($sender, $e)
-        Invoke-Toggle $sender.Tag
-      })
+      $mi.Add_Click({ param($sender, $e) Invoke-Toggle $sender.Tag })
       [void]$menu.Items.Add($mi)
     }
     [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
@@ -876,10 +931,7 @@ try {
     param($sender, $e)
     if (-not $script:exiting) { $e.Cancel = $true; $form.Hide() }
   })
-  $form.Add_Resize({
-    param($sender, $e)
-    try { Layout-All } catch {}
-  })
+  $form.Add_Resize({ param($sender, $e) try { Layout-All } catch {} })
   $form.Add_Shown({ param($sender, $e) try { Layout-All } catch {} })
 
   $startupDir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
