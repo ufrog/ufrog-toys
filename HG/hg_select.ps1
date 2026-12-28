@@ -1,22 +1,28 @@
 # Device multi-select window for HongGuo ad skipper (PowerShell 5.1 + WinForms)
 # Pure ASCII + CRLF. All Chinese labels come from hg_ui.json (UTF-8).
 # Interaction: explicit "Search devices" -> filter / multi-select cards -> save.
-param([switch]$SelfShot, [switch]$Demo, [int]$ShotHoldMs = 500)
+param([switch]$SelfShot, [switch]$Demo, [int]$ShotHoldMs = 400)
 $ErrorActionPreference = 'Stop'
 
-if (-not ('HgSelDpi' -as [type])) {
+if (-not ('HgSelWin' -as [type])) {
   Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
-public static class HgSelDpi {
+public static class HgSelWin {
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern uint GetDpiForSystem();
+  [DllImport("user32.dll")] public static extern bool ReleaseCapture();
+  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+  public static void Drag(IntPtr hWnd) {
+    ReleaseCapture();
+    SendMessage(hWnd, 0x00A1, new IntPtr(2), IntPtr.Zero);
+  }
 }
 '@
 }
-[void][HgSelDpi]::SetProcessDPIAware()
+[void][HgSelWin]::SetProcessDPIAware()
 $scale = 1.0
-try { $scale = [Math]::Max(1.0, [HgSelDpi]::GetDpiForSystem() / 96.0) } catch {}
+try { $scale = [Math]::Max(1.0, [HgSelWin]::GetDpiForSystem() / 96.0) } catch {}
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -34,16 +40,60 @@ function Pt([int]$x, [int]$y) { return (New-Object System.Drawing.Point($x, $y))
 function Sz([int]$w, [int]$h) { return (New-Object System.Drawing.Size($w, $h)) }
 function Pad([int]$l, [int]$t, [int]$r, [int]$b) { return (New-Object System.Windows.Forms.Padding($l, $t, $r, $b)) }
 function Col([int]$r, [int]$g, [int]$b) { return [System.Drawing.Color]::FromArgb($r, $g, $b) }
-function Set-Round($c, [int]$r) {
-  $d = [Math]::Min($c.Width, $c.Height)
-  if ($r * 2 -gt $d) { $r = [int][Math]::Floor($d / 2) }
+function RoundPath([int]$w, [int]$h, [int]$r) {
+  if ($w -le 0 -or $h -le 0 -or $r -le 0) { return $null }
+  if ($r * 2 -gt $w) { $r = [int][Math]::Floor($w / 2) }
+  if ($r * 2 -gt $h) { $r = [int][Math]::Floor($h / 2) }
+  if ($r -le 0) { return $null }
   $p = New-Object System.Drawing.Drawing2D.GraphicsPath
-  $p.AddArc(0, 0, $r * 2, $r * 2, 180, 90)
-  $p.AddArc($c.Width - $r * 2, 0, $r * 2, $r * 2, 270, 90)
-  $p.AddArc($c.Width - $r * 2, $c.Height - $r * 2, $r * 2, $r * 2, 0, 90)
-  $p.AddArc(0, $c.Height - $r * 2, $r * 2, $r * 2, 90, 90)
+  $d = $r * 2
+  $p.AddArc(0, 0, $d, $d, 180, 90)
+  $p.AddArc($w - $d, 0, $d, $d, 270, 90)
+  $p.AddArc($w - $d, $h - $d, $d, $d, 0, 90)
+  $p.AddArc(0, $h - $d, $d, $d, 90, 90)
   $p.CloseFigure()
+  return $p
+}
+function Set-Round($c, [int]$r) {
+  if ($c.Width -le 0 -or $c.Height -le 0) { return }
+  $p = RoundPath $c.Width $c.Height $r
+  if ($null -eq $p) { return }
+  $old = $c.Region
   $c.Region = New-Object System.Drawing.Region($p)
+  $p.Dispose()
+  if ($null -ne $old) { $old.Dispose() }
+}
+function Bind-Round($c, [int]$r) {
+  Set-Round $c $r
+  $handler = { param($s, $e) Set-Round $s $r }.GetNewClosure()
+  $c.Add_Resize($handler)
+}
+function New-Tbl([int]$cols, [int]$rows) {
+  $t = New-Object System.Windows.Forms.TableLayoutPanel
+  $t.ColumnCount = $cols; $t.RowCount = $rows
+  $t.ColumnStyles.Clear(); $t.RowStyles.Clear()
+  $t.GrowStyle = [System.Windows.Forms.TableLayoutPanelGrowStyle]::FixedSize
+  $t.AutoSize = $false
+  $t.CellBorderStyle = [System.Windows.Forms.TableLayoutPanelCellBorderStyle]::None
+  return $t
+}
+function Add-Col($t, [string]$kind, [int]$val) {
+  $sty = $null
+  if ($kind -eq 'Percent') {
+    $sty = New-Object System.Windows.Forms.ColumnStyle -ArgumentList ([System.Windows.Forms.SizeType]::Percent), $val
+  } else {
+    $sty = New-Object System.Windows.Forms.ColumnStyle -ArgumentList ([System.Windows.Forms.SizeType]::Absolute), $val
+  }
+  [void]$t.ColumnStyles.Add($sty)
+}
+function Add-Row($t, [string]$kind, [int]$val) {
+  $sty = $null
+  if ($kind -eq 'Percent') {
+    $sty = New-Object System.Windows.Forms.RowStyle -ArgumentList ([System.Windows.Forms.SizeType]::Percent), $val
+  } else {
+    $sty = New-Object System.Windows.Forms.RowStyle -ArgumentList ([System.Windows.Forms.SizeType]::Absolute), $val
+  }
+  [void]$t.RowStyles.Add($sty)
 }
 
 $blue = Col 26 115 232
@@ -61,11 +111,11 @@ $disBg = Col 241 243 244
 $tagBg = Col 238 242 249
 $borderBtn = Col 218 220 224
 
-$fTitle = New-Object System.Drawing.Font('Microsoft YaHei UI', 13, [System.Drawing.FontStyle]::Bold)
-$fSub = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
-$fName = New-Object System.Drawing.Font('Microsoft YaHei UI', 10.5, [System.Drawing.FontStyle]::Bold)
-$fSer = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
-$fBtn = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5, [System.Drawing.FontStyle]::Bold)
+$fTitle = New-Object System.Drawing.Font('Microsoft YaHei UI', 12, [System.Drawing.FontStyle]::Bold)
+$fSub = New-Object System.Drawing.Font('Microsoft YaHei UI', 8.5)
+$fName = New-Object System.Drawing.Font('Microsoft YaHei UI', 10, [System.Drawing.FontStyle]::Bold)
+$fSer = New-Object System.Drawing.Font('Microsoft YaHei UI', 8.5)
+$fBtn = New-Object System.Drawing.Font('Microsoft YaHei UI', 9, [System.Drawing.FontStyle]::Bold)
 $fBody = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
 $fHint = New-Object System.Drawing.Font('Microsoft YaHei UI', 8.5)
 
@@ -134,90 +184,167 @@ $saved = @(Read-Saved)
 $script:items = New-Object System.Collections.ArrayList
 foreach ($s in $saved) { [void]$script:items.Add((New-ItemObj $s $s 'unknown' $false $true)) }
 
-# ---- Window shell (explicit layout, avoids Dock ordering surprises) ----
+# ---- Window shell: borderless, logical 480x560 scaled as a whole ----
 $form = New-Object System.Windows.Forms.Form
 $form.Text = $UI.title
 $form.StartPosition = 'CenterScreen'
-$form.Size = Sz 480 560
-$form.MinimumSize = Sz 440 480
+$form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
+$form.Size = Sz (Px 480) (Px 560)
+$form.MinimumSize = Sz (Px 440) (Px 480)
 $form.BackColor = $bg
 $form.Font = $fBody
 $form.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::None
 
+$root = New-Tbl 1 8
+$root.Dock = 'Fill'
+Add-Col $root 'Percent' 100
+Add-Row $root 'Absolute' (Px 68)
+Add-Row $root 'Absolute' 1
+Add-Row $root 'Absolute' (Px 66)
+Add-Row $root 'Absolute' (Px 42)
+Add-Row $root 'Percent' 100
+Add-Row $root 'Absolute' (Px 40)
+Add-Row $root 'Absolute' 1
+Add-Row $root 'Absolute' (Px 64)
+$form.Controls.Add($root)
+
+# Row 0: header (fixed height, absolute child positions)
 $header = New-Object System.Windows.Forms.Panel
+$header.Dock = 'Fill'
 $header.BackColor = $white
 $titleLbl = New-Object System.Windows.Forms.Label
 $titleLbl.Text = $UI.title; $titleLbl.Font = $fTitle; $titleLbl.ForeColor = $text
-$titleLbl.Location = (Pt (Px 16) (Px 12)); $titleLbl.AutoSize = $true
+$titleLbl.AutoSize = $true; $titleLbl.Location = (Pt (Px 16) (Px 12))
 $subLbl = New-Object System.Windows.Forms.Label
 $subLbl.Text = $UI.subtitle; $subLbl.Font = $fSub; $subLbl.ForeColor = $sub
-$subLbl.Location = (Pt (Px 16) (Px 40)); $subLbl.AutoSize = $true
+$subLbl.AutoSize = $true; $subLbl.Location = (Pt (Px 16) (Px 40))
 $btnClose = New-Object System.Windows.Forms.Button
-$btnClose.Text = 'X'; $btnClose.Size = Sz (Px 28) (Px 28)
+$btnClose.Size = Sz (Px 28) (Px 28)
 $btnClose.FlatStyle = 'Flat'; $btnClose.FlatAppearance.BorderSize = 0
 $btnClose.BackColor = $disBg; $btnClose.ForeColor = $sub
-$btnClose.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9, [System.Drawing.FontStyle]::Bold)
-$btnClose.Cursor = [System.Windows.Forms.Cursors]::Hand
-Set-Round $btnClose (Px 7)
+$btnClose.Font = $fBtn
+$btnClose.Text = 'X'; $btnClose.Cursor = [System.Windows.Forms.Cursors]::Hand
+Bind-Round $btnClose (Px 7)
 $btnClose.Add_Click({ param($s, $e) $form.Close() })
 $header.Controls.AddRange(@($titleLbl, $subLbl, $btnClose))
+$header.Add_Resize({
+  param($s, $e) $btnClose.Location = (Pt ($s.ClientSize.Width - (Px 16) - $btnClose.Width) (Px 20))
+})
+foreach ($h in @($header, $titleLbl, $subLbl)) {
+  $h.Add_MouseDown({ param($s, $e) if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left) { [void][HgSelWin]::Drag($form.Handle) } })
+}
+$root.Controls.Add($header, 0, 0)
 
+# Row 1: divider
 $div1 = New-Object System.Windows.Forms.Panel
 $div1.BackColor = $line
+$div1.Dock = 'Fill'
+$root.Controls.Add($div1, 0, 1)
 
-$searchZone = New-Object System.Windows.Forms.Panel
-$searchZone.BackColor = $white
+# Row 2: search zone
+$searchTbl = New-Tbl 2 1
+$searchTbl.Dock = 'Fill'
+$searchTbl.BackColor = $white
+$searchTbl.Padding = Pad (Px 16) (Px 16) (Px 16) (Px 16)
+Add-Col $searchTbl 'Percent' 100
+Add-Col $searchTbl 'Absolute' (Px 100)
+Add-Row $searchTbl 'Absolute' (Px 34)
 $txtSearch = New-Object System.Windows.Forms.TextBox
-$txtSearch.AutoSize = $false
+$txtSearch.Dock = 'Fill'
 $txtSearch.BorderStyle = 'FixedSingle'; $txtSearch.BackColor = $bg
 $txtSearch.ForeColor = $off; $txtSearch.Font = $fBody
 $txtSearch.Text = $UI.hintSearch
 $txtSearch.Add_Enter({ param($s, $e) if ($s.Text -eq $UI.hintSearch) { $s.Text = ''; $s.ForeColor = $text } })
 $txtSearch.Add_Leave({ param($s, $e) if ([string]::IsNullOrWhiteSpace($s.Text)) { $s.Text = $UI.hintSearch; $s.ForeColor = $off } })
 $btnScan = New-Object System.Windows.Forms.Button
+$btnScan.Dock = 'Fill'
 $btnScan.Text = $UI.scan; $btnScan.FlatStyle = 'Flat'; $btnScan.FlatAppearance.BorderSize = 0
 $btnScan.BackColor = $blue; $btnScan.ForeColor = $white; $btnScan.Font = $fBtn
 $btnScan.Cursor = [System.Windows.Forms.Cursors]::Hand
-Set-Round $btnScan (Px 8)
-$searchZone.Controls.AddRange(@($txtSearch, $btnScan))
+$btnScan.Size = Sz (Px 100) (Px 34)
+Bind-Round $btnScan (Px 8)
+$searchTbl.Controls.Add($txtSearch, 0, 0)
+$searchTbl.Controls.Add($btnScan, 1, 0)
+$root.Controls.Add($searchTbl, 0, 2)
 
+# Row 3: status + quick ops (fixed height, absolute child positions)
+$statusZone = New-Object System.Windows.Forms.Panel
+$statusZone.Dock = 'Fill'
+$statusZone.BackColor = $bg
 $statusLbl = New-Object System.Windows.Forms.Label
 $statusLbl.Font = $fBody; $statusLbl.ForeColor = $sub; $statusLbl.AutoSize = $true
-function New-LinkBtn([string]$cap, [int]$w) {
+$statusLbl.Location = (Pt (Px 16) (Px 14))
+function New-LinkBtn([string]$cap) {
   $b = New-Object System.Windows.Forms.Button
-  $b.Text = $cap; $b.Size = Sz $w (Px 20)
+  $b.Text = $cap; $b.Size = Sz (Px 48) (Px 24)
+  $b.Margin = Pad 0 0 0 0; $b.Padding = Pad 0 0 0 0
+  $b.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
   $b.FlatStyle = 'Flat'; $b.FlatAppearance.BorderSize = 0
   $b.BackColor = $bg; $b.ForeColor = $blue
   $b.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9, [System.Drawing.FontStyle]::Bold)
   $b.Cursor = [System.Windows.Forms.Cursors]::Hand
   return $b
 }
-$lnkAll = New-LinkBtn $UI.selectAll (Px 36)
-$lnkClear = New-LinkBtn $UI.clearAll (Px 36)
+$lnkAll = New-LinkBtn $UI.selectAll
+$lnkClear = New-LinkBtn $UI.clearAll
 $lnkAll.Add_Click({ param($s, $e) foreach ($it in $script:items) { $it.checked = $true }; Rebuild-List })
 $lnkClear.Add_Click({ param($s, $e) foreach ($it in $script:items) { $it.checked = $false }; Rebuild-List })
+$statusZone.Controls.AddRange(@($statusLbl, $lnkAll, $lnkClear))
+$statusZone.Add_Resize({
+  param($s, $e)
+  $right = $s.ClientSize.Width - (Px 16)
+  $lnkClear.Location = (Pt ($right - $lnkClear.Width) (Px 12))
+  $lnkAll.Location = (Pt ($lnkClear.Left - (Px 12) - $lnkAll.Width) (Px 12))
+})
+$root.Controls.Add($statusZone, 0, 3)
 
-$listPanel = New-Object System.Windows.Forms.Panel
-$listPanel.BackColor = [System.Drawing.Color]::Transparent
-$listPanel.AutoScroll = $true
+# Row 4: scrollable device cards
+$listHost = New-Object System.Windows.Forms.Panel
+$listHost.Dock = 'Fill'
+$listHost.BackColor = $bg
+$listHost.Padding = Pad (Px 16) (Px 6) (Px 16) (Px 8)
+$flow = New-Object System.Windows.Forms.FlowLayoutPanel
+$flow.Dock = 'Fill'
+$flow.FlowDirection = [System.Windows.Forms.FlowDirection]::TopDown
+$flow.WrapContents = $false
+$flow.AutoScroll = $true
+$flow.BackColor = $bg
+$flow.HorizontalScroll.Maximum = 0
+$listHost.Controls.Add($flow)
+$root.Controls.Add($listHost, 0, 4)
 
+# Row 5: bottom hint
+$hintZone = New-Object System.Windows.Forms.Panel
+$hintZone.Dock = 'Fill'
+$hintZone.BackColor = $bg
 $hintIcon = New-Object System.Windows.Forms.Panel
 $hintIcon.Size = Sz (Px 12) (Px 12)
+$hintIcon.Location = (Pt (Px 16) (Px 14))
 $hintIcon.Add_Paint({
   param($s, $e)
   $g = $e.Graphics
+  $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
   $p = New-Object System.Drawing.Pen($off, 1.2)
-  $g.DrawEllipse($p, 1, 1, 10, 10)
-  $g.DrawLine($p, 6, 5.4, 6, 8.4)
+  $g.DrawEllipse($p, 1, 1, $s.Width - 3, $s.Height - 3)
+  $g.DrawLine($p, $s.Width / 2, $s.Height * 0.45, $s.Width / 2, $s.Height * 0.7)
+  $g.DrawLine($p, $s.Width / 2, $s.Height * 0.28, $s.Width / 2, $s.Height * 0.32)
   $p.Dispose()
 })
 $hintLbl = New-Object System.Windows.Forms.Label
-$hintLbl.Text = $UI.hint; $hintLbl.Font = $fHint; $hintLbl.ForeColor = $sub; $hintLbl.AutoSize = $true
+$hintLbl.Text = $UI.hint; $hintLbl.Font = $fHint; $hintLbl.ForeColor = $sub
+$hintLbl.AutoSize = $true; $hintLbl.Location = (Pt (Px 34) (Px 11))
+$hintZone.Controls.AddRange(@($hintIcon, $hintLbl))
+$root.Controls.Add($hintZone, 0, 5)
 
+# Row 6: divider
 $div2 = New-Object System.Windows.Forms.Panel
 $div2.BackColor = $line
+$div2.Dock = 'Fill'
+$root.Controls.Add($div2, 0, 6)
 
+# Row 7: bottom action bar
 $bar = New-Object System.Windows.Forms.Panel
+$bar.Dock = 'Fill'
 $bar.BackColor = $white
 $selCount = New-Object System.Windows.Forms.Label
 $selCount.Font = $fBtn; $selCount.ForeColor = $text; $selCount.AutoSize = $true
@@ -232,42 +359,31 @@ $btnSave.Size = Sz (Px 128) (Px 32)
 $btnSave.FlatStyle = 'Flat'; $btnSave.FlatAppearance.BorderSize = 0
 $btnSave.BackColor = $blue; $btnSave.ForeColor = $white; $btnSave.Font = $fBtn
 $btnSave.Cursor = [System.Windows.Forms.Cursors]::Hand
-Set-Round $btnSave (Px 8)
+Bind-Round $btnSave (Px 8)
+$btnSave.Add_Click({
+  param($s, $e)
+  $checked = @($script:items | Where-Object { $_.checked } | ForEach-Object { $_.serial })
+  if ($script:items.Count -gt 0 -and $checked.Count -eq $script:items.Count) { $checked = @() }
+  try {
+    [System.IO.File]::WriteAllText($SELFILE, (($checked -join "`r`n") + "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
+  } catch {
+    [System.Windows.Forms.MessageBox]::Show($_.Exception.Message)
+    return
+  }
+  $form.Close()
+})
 $bar.Controls.AddRange(@($selCount, $btnCancel, $btnSave))
+$root.Controls.Add($bar, 0, 7)
 
-$form.Controls.AddRange(@($header, $div1, $searchZone, $statusLbl, $lnkAll, $lnkClear, $listPanel, $hintIcon, $hintLbl, $div2, $bar))
-
-function Layout-All {
-  $w = $form.ClientSize.Width
-  $h = $form.ClientSize.Height
-  $header.Location = (Pt 0 0); $header.Size = Sz $w (Px 68)
-  $btnClose.Location = (Pt ($w - (Px 44)) (Px 20))
-  $div1.Location = (Pt 0 (Px 68)); $div1.Size = Sz $w 1
-  $searchZone.Location = (Pt 0 (Px 69)); $searchZone.Size = Sz $w (Px 66)
-  $scanW = Px 100
-  $txtSearch.Location = (Pt (Px 16) (Px 16))
-  $txtSearch.Size = Sz ($w - (Px 132) - $scanW) (Px 34)
-  $btnScan.Size = Sz $scanW (Px 34)
-  $btnScan.Location = (Pt ($w - (Px 16) - $scanW) (Px 16))
-  $statusLbl.Location = (Pt (Px 16) (Px 143))
-  $lnkAll.Location = (Pt ($w - (Px 86)) (Px 143))
-  $lnkClear.Location = (Pt ($w - (Px 48)) (Px 143))
-  $listY = Px 171
-  $div2Y = $h - (Px 48)
-  $listPanel.Location = (Pt (Px 16) $listY)
-  $listPanel.Size = Sz ($w - (Px 32)) ($div2Y - (Px 10) - $listY)
-  $hintIcon.Location = (Pt (Px 16) ($div2Y - (Px 21)))
-  $hintLbl.Location = (Pt (Px 34) ($div2Y - (Px 23)))
-  $div2.Location = (Pt 0 $div2Y); $div2.Size = Sz $w 1
-  $barH = $h - $div2Y - 1
-  $bar.Location = (Pt 0 ($div2Y + 1)); $bar.Size = Sz $w $barH
-  $btnY = [int][Math]::Floor(($barH - $btnSave.Height) / 2)
-  $selCount.Location = (Pt (Px 16) ([int][Math]::Floor(($barH - $selCount.Height) / 2)))
-  $btnSave.Location = (Pt ($w - (Px 16) - $btnSave.Width) $btnY)
-  $btnCancel.Location = (Pt ($btnSave.Left - (Px 8) - $btnCancel.Width) $btnY)
-  Rebuild-List
+function Layout-Bar {
+  $w = $bar.ClientSize.Width
+  $h = $bar.ClientSize.Height
+  $by = [int][Math]::Floor(($h - $btnSave.Height) / 2)
+  $selCount.Location = (Pt (Px 16) ([int][Math]::Floor(($h - $selCount.Height) / 2)))
+  $btnSave.Location = (Pt ($w - (Px 16) - $btnSave.Width) $by)
+  $btnCancel.Location = (Pt ($btnSave.Left - (Px 8) - $btnCancel.Width) $by)
 }
-$form.Add_Resize({ param($s, $e) try { Layout-All } catch {} })
+$bar.Add_Resize({ param($s, $e) Layout-Bar })
 
 function Update-Counters {
   $onlineN = @($script:items | Where-Object { $_.online }).Count
@@ -279,10 +395,9 @@ function Update-Counters {
 }
 
 function Refresh-Row($card) {
-  $t = $card.Tag
-  $it = $t.item
+  $it = $card.Tag.item
   $card.BackColor = $(if ($it.checked) { $selBg } else { $white })
-  $card.Invalidate(); $t.cb.Invalidate(); $t.ic.Invalidate()
+  $card.Invalidate(); $card.Tag.cb.Invalidate(); $card.Tag.ic.Invalidate()
 }
 
 function Find-Card($ctrl) {
@@ -301,10 +416,22 @@ function Toggle-Item($it, $card) {
   Update-Counters
 }
 
+function Layout-Card($card) {
+  $t = $card.Tag
+  $cw = $card.Width
+  $t.cb.Location = (Pt (Px 12) (Px 28))
+  $t.ic.Location = (Pt (Px 38) (Px 21))
+  $t.info.Location = (Pt (Px 80) (Px 14))
+  $t.info.Size = Sz ($cw - (Px 92)) (Px 46)
+  $t.nm.Size = Sz $t.info.Width (Px 22)
+  $t.sr.Location = (Pt 0 (Px 24))
+  $t.sr.Size = Sz $t.info.Width (Px 18)
+}
+
 function Rebuild-List {
-  if ($null -eq $listPanel) { return }
-  foreach ($c in @($listPanel.Controls)) { try { $c.Dispose() } catch {} }
-  $listPanel.Controls.Clear()
+  if ($null -eq $flow) { return }
+  foreach ($c in @($flow.Controls)) { try { $c.Dispose() } catch {} }
+  $flow.Controls.Clear()
   $q = $txtSearch.Text.Trim()
   if ($q -eq $UI.hintSearch) { $q = '' }
   $shown = @($script:items | Where-Object {
@@ -314,97 +441,114 @@ function Rebuild-List {
     $msg = New-Object System.Windows.Forms.Label
     $msg.Text = $(if ($script:items.Count -eq 0) { $UI.empty } else { $UI.noMatch })
     $msg.Font = $fHint; $msg.ForeColor = $off
-    $msg.Location = (Pt (Px 12) (Px 24))
-    $msg.Size = Sz ($listPanel.ClientSize.Width - (Px 24)) (Px 40)
-    $listPanel.Controls.Add($msg)
+    $msg.AutoSize = $true
+    $msg.Margin = Pad (Px 4) (Px 28) 0 0
+    $flow.Controls.Add($msg)
     Update-Counters
     return
   }
-  $cardW = $listPanel.ClientSize.Width - (Px 20)
-  $y = 0
+  $cardW = $flow.ClientSize.Width - (Px 2)
+  if ($cardW -lt (Px 200)) { $cardW = Px 200 }
   foreach ($it in $shown) {
     $card = New-Object System.Windows.Forms.Panel
-    $card.Location = (Pt 0 $y); $card.Size = Sz $cardW (Px 74)
+    $card.Size = Sz $cardW (Px 74)
+    $card.Margin = Pad 0 0 0 (Px 10)
     $card.BackColor = $(if ($it.checked) { $selBg } else { $white })
-    Set-Round $card (Px 10)
+    Bind-Round $card (Px 10)
     $card.Add_Paint({
       param($s, $e)
-      $c = $(if ($s.Tag.item.checked) { $selLine } else { $line })
-      $p = New-Object System.Drawing.Pen($c, 1)
-      $e.Graphics.DrawRectangle($p, 0, 0, $s.Width - 1, $s.Height - 1)
-      $p.Dispose()
+      $e.Graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+      $p = RoundPath ($s.Width - 1) ($s.Height - 1) (Px 10)
+      if ($null -eq $p) { return }
+      $pen = New-Object System.Drawing.Pen($(if ($s.Tag.item.checked) { $selLine } else { $line }), 1)
+      $e.Graphics.DrawPath($pen, $p)
+      $pen.Dispose(); $p.Dispose()
     })
     $cb = New-Object System.Windows.Forms.Panel
-    $cb.Location = (Pt (Px 12) (Px 28)); $cb.Size = Sz (Px 18) (Px 18); $cb.Tag = $it
+    $cb.Size = Sz (Px 18) (Px 18); $cb.Tag = $it
     $cb.Add_Paint({
       param($s, $e)
       $g = $e.Graphics
       $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
       $on = [bool]$s.Tag.checked
+      $p = RoundPath ($s.Width - 1) ($s.Height - 1) (Px 4)
+      if ($null -eq $p) { return }
       $br = New-Object System.Drawing.SolidBrush($(if ($on) { $blue } else { $white }))
-      $g.FillRectangle($br, 0, 0, $s.Width - 1, $s.Height - 1)
+      $g.FillPath($br, $p)
       $br.Dispose()
-      $pb = New-Object System.Drawing.Pen($(if ($on) { $blue } else { $borderBtn }), 1)
-      $g.DrawRectangle($pb, 0, 0, $s.Width - 1, $s.Height - 1)
-      $pb.Dispose()
+      $pen = New-Object System.Drawing.Pen($(if ($on) { $blue } else { $borderBtn }), 1)
+      $g.DrawPath($pen, $p)
+      $pen.Dispose(); $p.Dispose()
       if ($on) {
         $wp = New-Object System.Drawing.Pen($white, 2)
-        $pts = [System.Drawing.Point[]]@((New-Object System.Drawing.Point(4, 9)), (New-Object System.Drawing.Point(7, 12)), (New-Object System.Drawing.Point(13, 6)))
+        $pts = [System.Drawing.Point[]]@(
+          (New-Object System.Drawing.Point((Px 4), (Px 9))),
+          (New-Object System.Drawing.Point((Px 7), (Px 12))),
+          (New-Object System.Drawing.Point((Px 13), (Px 6)))
+        )
         $g.DrawLines($wp, $pts)
         $wp.Dispose()
       }
     })
     $ic = New-Object System.Windows.Forms.Panel
-    $ic.Location = (Pt (Px 38) (Px 21)); $ic.Size = Sz (Px 32) (Px 32); $ic.Tag = $it
-    Set-Round $ic (Px 8)
+    $ic.Size = Sz (Px 32) (Px 32); $ic.Tag = $it
+    Bind-Round $ic (Px 8)
     $ic.Add_Paint({
       param($s, $e)
       $g = $e.Graphics
       $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
       $item = $s.Tag
       $br = New-Object System.Drawing.SolidBrush($(if ($item.online) { $tagBg } else { $disBg }))
-      $g.FillRectangle($br, 0, 0, 32, 32)
+      $g.FillRectangle($br, 0, 0, $s.Width, $s.Height)
       $br.Dispose()
       $pen = New-Object System.Drawing.Pen($(if ($item.online) { $blue } else { $off }), 1.5)
       if ($item.kind -eq 'pc') {
-        $g.DrawRectangle($pen, 7, 8, 18, 13)
-        $g.DrawLine($pen, 16, 21, 16, 24)
-        $g.DrawLine($pen, 12, 24, 20, 24)
+        $g.DrawRectangle($pen, (Px 7), (Px 8), (Px 18), (Px 13))
+        $g.DrawLine($pen, (Px 16), (Px 21), (Px 16), (Px 24))
+        $g.DrawLine($pen, (Px 12), (Px 24), (Px 20), (Px 24))
       } elseif ($item.kind -eq 'phone') {
-        $g.DrawRectangle($pen, 10, 6, 12, 20)
-        $g.DrawLine($pen, 14, 22, 18, 22)
+        $g.DrawRectangle($pen, (Px 10), (Px 6), (Px 12), (Px 20))
+        $g.DrawLine($pen, (Px 14), (Px 22), (Px 18), (Px 22))
       } else {
-        $g.DrawRectangle($pen, 8, 7, 16, 18)
-        $g.DrawLine($pen, 14, 22, 18, 22)
+        $g.DrawRectangle($pen, (Px 8), (Px 7), (Px 16), (Px 18))
+        $g.DrawLine($pen, (Px 14), (Px 22), (Px 18), (Px 22))
       }
       $pen.Dispose()
     })
     $info = New-Object System.Windows.Forms.Panel
-    $info.Location = (Pt (Px 80) (Px 16))
-    $info.Size = Sz ($cardW - (Px 92)) (Px 42)
     $info.Tag = $it
     $nm = New-Object System.Windows.Forms.Label
     $nm.Text = $it.label; $nm.Font = $fName
     $nm.ForeColor = $(if ($it.online) { $text } else { $sub })
-    $nm.Location = (Pt 0 0); $nm.Size = Sz $info.Width (Px 22)
-    $nm.Tag = $it
+    $nm.Location = (Pt 0 0); $nm.Tag = $it
     $sr = New-Object System.Windows.Forms.Label
     $sr.Text = $it.status; $sr.Font = $fSer
     $sr.ForeColor = $(if ($it.online) { $ok } else { $off })
-    $sr.Location = (Pt 0 (Px 24)); $sr.Size = Sz $info.Width (Px 18)
     $sr.Tag = $it
     $info.Controls.AddRange(@($nm, $sr))
-    $card.Tag = @{ item = $it; cb = $cb; ic = $ic }
+    $card.Tag = @{ item = $it; cb = $cb; ic = $ic; info = $info; nm = $nm; sr = $sr }
+    Layout-Card $card
     $card.Add_Click({ param($s, $e) Toggle-Item $s.Tag.item $s })
     foreach ($ch in @($cb, $ic, $info, $nm, $sr)) {
       $ch.Add_Click({ param($s, $e) Toggle-Item $s.Tag (Find-Card $s) })
     }
     $card.Controls.AddRange(@($cb, $ic, $info))
-    $listPanel.Controls.Add($card)
-    $y += Px 84
+    $flow.Controls.Add($card)
   }
   Update-Counters
 }
+$flow.Add_Resize({
+  param($s, $e)
+  try {
+    $cw = $s.ClientSize.Width - (Px 2)
+    if ($cw -lt (Px 200)) { $cw = Px 200 }
+    foreach ($card in @($s.Controls)) {
+      if ($null -ne $card.Tag -and $card.Tag -is [hashtable] -and $card.Tag.ContainsKey('item')) {
+        if ($card.Width -ne $cw) { $card.Width = $cw; Layout-Card $card }
+      }
+    }
+  } catch {}
+})
 $txtSearch.Add_TextChanged({ param($s, $e) Rebuild-List })
 
 function Refresh-Devices {
@@ -449,19 +593,7 @@ $btnScan.Add_Click({
   Rebuild-List
 })
 
-$btnSave.Add_Click({
-  param($s, $e)
-  $checked = @($script:items | Where-Object { $_.checked } | ForEach-Object { $_.serial })
-  if ($script:items.Count -gt 0 -and $checked.Count -eq $script:items.Count) { $checked = @() }
-  try {
-    [System.IO.File]::WriteAllText($SELFILE, (($checked -join "`r`n") + "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
-  } catch {
-    [System.Windows.Forms.MessageBox]::Show($_.Exception.Message)
-    return
-  }
-  $form.Close()
-})
-
+Layout-Bar
 if ($Demo) {
   $a = New-ItemObj '127.0.0.1:5555' $UI.emulator 'pc' $true $true
   $a.status = '127.0.0.1:5555' + $UI.sep + $UI.online
@@ -471,7 +603,9 @@ if ($Demo) {
   $c.status = 'USB123456' + $UI.sep + $UI.offline
   [void]$script:items.Add($a); [void]$script:items.Add($b); [void]$script:items.Add($c)
 }
-Layout-All
+Rebuild-List
+$form.Add_Shown({ param($s, $e) Rebuild-List })
+
 if ($SelfShot) {
   $form.Show(); $form.Update()
   Start-Sleep -Milliseconds $ShotHoldMs
