@@ -40,6 +40,8 @@ $script:lastScan = [DateTime]::MinValue
 # serials. Reloaded every discovery cycle so the selector UI takes effect live.
 $script:selRaw = $null
 $script:allowed = $null
+# kept serial -> duplicate endpoints merged into it (e.g. emulator-5554 <- 127.0.0.1:5555)
+$script:aliasOf = @{}
 
 function Find-Adb {
   $androws = Join-Path $env:ProgramFiles 'Tencent\Androws\Application'
@@ -88,7 +90,10 @@ function New-DevState($serial) {
     cta = -1.0
     kind = 'edge'
     lastDiag = ''
+    swipeErr = ''
+    lastFailNote = [DateTime]::MinValue
     uiState = '-'
+    uiWhy = ''
     dispLen = 0
     localXml = (Join-Path $BASE ('hg_live_' + $safe + '.xml'))
     localPng = (Join-Path $env:TEMP ('hg_screen_' + $safe + '.png'))
@@ -155,23 +160,44 @@ function Read-UiHit($st) {
   & $ADB -s $s pull $REMOTE $st.localXml 2>$null | Out-Null
   if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $st.localXml)) { $st.uiState = 'pull:' + $LASTEXITCODE; return $false }
   $raw = Get-Content $st.localXml -Raw -Encoding UTF8
-  if ($raw.Contains($KW_SLIDE) -or $raw.Contains($KW_SLIDE2)) { $st.uiState = 'ok'; return $true }
+  if ($raw.Contains($KW_SLIDE) -or $raw.Contains($KW_SLIDE2)) { $st.uiState = 'ok'; $st.uiWhy = 'slide'; return $true }
   # Countdown phase ("5s ... swipe up to continue"): swiping now can be taken
   # as a tap / ignored, so wait until the hint changes.
   if ($raw.Contains($KW_WAIT)) { $st.uiState = 'wait'; return $false }
-  if ($raw -match $PAT_ADTAG) { $st.uiState = 'ok'; return $true }
+  if ($raw -match $PAT_ADTAG) { $st.uiState = 'ok'; $st.uiWhy = 'adtag'; return $true }
+  # Physical devices: the ad surface carries the AD content-desc label even
+  # when it sits at the screen origin (which PAT_ADTAG deliberately skips).
+  if (-not (Is-EmulatorSerial $s) -and $raw.Contains('content-desc="' + $KW_AD + '"')) {
+    $st.uiState = 'ok'; $st.uiWhy = 'addesc'; return $true
+  }
   $st.uiState = 'miss'
   return $false
 }
 
 function Invoke-Swipe($st, $x, $y1, $y2) {
   $s = $st.serial
-  if ($st.disp -ne 0) {
-    & $ADB -s $s shell input -d $st.disp swipe $x $y1 $x $y2 250 2>$null | Out-Null
-  } else {
-    & $ADB -s $s shell input swipe $x $y1 $x $y2 250 2>$null | Out-Null
-  }
-  return ($LASTEXITCODE -eq 0)
+  $out = @()
+  $old = $ErrorActionPreference
+  # adb writes the SecurityException to stderr; it is only captured as text
+  # when stderr records are not suppressed by SilentlyContinue.
+  $ErrorActionPreference = 'Continue'
+  try {
+    if ($st.disp -ne 0) {
+      $out = @(& $ADB -s $s shell input -d $st.disp swipe $x $y1 $x $y2 250 2>&1)
+    } else {
+      $out = @(& $ADB -s $s shell input swipe $x $y1 $x $y2 250 2>&1)
+    }
+    $rc = $LASTEXITCODE
+  } finally { $ErrorActionPreference = $old }
+  if ($rc -eq 0) { $st.swipeErr = ''; return $true }
+  $txt = ''
+  foreach ($o in $out) { $txt += ' ' + [string]$o }
+  # Xiaomi/HyperOS (and some other OEMs) reject input injection unless the
+  # extra developer toggle "USB debugging (Security settings)" is enabled.
+  if ($txt -match 'INJECT_EVENTS') { $st.swipeErr = 'inject-denied' }
+  elseif ($txt -match 'Exception|Error') { $st.swipeErr = 'exception' }
+  else { $st.swipeErr = 'rc=' + $rc }
+  return $false
 }
 
 function Is-LandscapeAd {
@@ -294,14 +320,23 @@ function Invoke-Device($st) {
 
   $hit = $false; $why = ''; $uiOk = $false
   if ($st.w -gt $st.h) {
-    # Landscape: pixel check is fast and reliable; UI dump often stalls here.
-    if (($st.round % 2) -eq 0) {
-      if (Is-LandscapeAd $st) { $hit = $true; $why = $st.kind }
+    if (Is-EmulatorSerial $st.serial) {
+      # Androws emulator window (landscape): pixel check is fast; UI dump
+      # often stalls in this container, so only try it occasionally.
+      if (($st.round % 2) -eq 0) {
+        if (Is-LandscapeAd $st) { $hit = $true; $why = $st.kind }
+      }
+      if (-not $hit -and ($st.round % 8 -eq 0)) { $uiOk = Read-UiHit $st; if ($uiOk) { $hit = $true; $why = 'ui:' + $st.uiWhy } }
+    } else {
+      # Real phone/tablet: the pixel heuristics misfire on ordinary landscape
+      # playback (portrait video letterboxed with black side bars, in-app coin
+      # buttons looking like a CTA), so trust the UI tree only.
+      $uiOk = Read-UiHit $st
+      if ($uiOk) { $hit = $true; $why = 'ui:' + $st.uiWhy }
     }
-    if (-not $hit -and ($st.round % 8 -eq 0)) { $uiOk = Read-UiHit $st; if ($uiOk) { $hit = $true; $why = 'ui' } }
   } else {
     $uiOk = Read-UiHit $st
-    if ($uiOk) { $hit = $true; $why = 'ui' }
+    if ($uiOk) { $hit = $true; $why = 'ui:' + $st.uiWhy }
   }
   if ($hit) {
     $now = Get-Date
@@ -313,7 +348,17 @@ function Invoke-Device($st) {
         [void]$st.stamps.Add($now); $st.last = $now
         Note ('[' + $st.label + '] SWIPE ' + $why + ' d=' + $st.disp + ' ' + $st.w + 'x' + $st.h + ' at ' + $x + ',' + $y1 + '->' + $x + ',' + $y2 + ' count=' + $st.stamps.Count + '/min')
       } else {
-        Note ('[' + $st.label + '] SWIPE FAILED d=' + $st.disp + ' ' + $st.w + 'x' + $st.h)
+        $nowF = Get-Date
+        if ($st.swipeErr -ne 'inject-denied' -or ($nowF - $st.lastFailNote).TotalSeconds -ge 60) {
+          $st.lastFailNote = $nowF
+          $hint = ''
+          if ($st.swipeErr -eq 'inject-denied') {
+            $hint = ' reason=INJECT_EVENTS (blocked by phone: enable Developer options > USB debugging (Security settings))'
+          } elseif ($st.swipeErr) {
+            $hint = ' reason=' + $st.swipeErr
+          }
+          Note ('[' + $st.label + '] SWIPE FAILED d=' + $st.disp + ' ' + $st.w + 'x' + $st.h + $hint)
+        }
       }
     } else { Note ('[' + $st.label + '] skip (cooldown/limit) since=' + [int]$since + 'ms count=' + $st.stamps.Count) }
   }
@@ -332,6 +377,27 @@ function Parse-Devices($text) {
     }
   }
   return @{ online = $online; bad = $bad }
+}
+
+function Collapse-Online([string[]]$List) {
+  # A single instance (e.g. Androws emulator-5554 + 127.0.0.1:5555) shows up
+  # under two adb endpoints. Keep the native serial and merge duplicates that
+  # report the same ro.serialno so one device is never polled/swiped twice.
+  $raw = @($List | Sort-Object { [bool]($_ -match ':\d+$') })
+  $seen = @{}; $keep = @(); $alias = @{}
+  foreach ($s in $raw) {
+    $id = ((& $ADB -s $s shell getprop ro.serialno 2>$null) -join '').Trim()
+    if (-not $id) { $id = $s }
+    if ($seen.ContainsKey($id)) {
+      $k = $seen[$id]
+      if (-not $alias.ContainsKey($k)) { $alias[$k] = @() }
+      $alias[$k] += $s
+      continue
+    }
+    $seen[$id] = $s
+    $keep += $s
+  }
+  return @{ online = $keep; alias = $alias }
 }
 
 function Load-Selection {
@@ -358,7 +424,13 @@ function Load-Selection {
 
 function Test-Allowed($serial) {
   if ($null -eq $script:allowed) { return $true }
-  return ($script:allowed -contains $serial)
+  if ($script:allowed -contains $serial) { return $true }
+  if ($script:aliasOf -and $script:aliasOf.ContainsKey($serial)) {
+    foreach ($a in @($script:aliasOf[$serial])) {
+      if ($script:allowed -contains $a) { return $true }
+    }
+  }
+  return $false
 }
 
 function Update-Devices {
@@ -366,6 +438,8 @@ function Update-Devices {
   $text = (& $ADB devices 2>$null) -join "`n"
   $r = Parse-Devices $text
   $online = @($r.online); $bad = $r.bad
+  $col = Collapse-Online $online
+  $online = @($col.online); $script:aliasOf = $col.alias
 
   # Candidate wireless endpoints: Androws emulator while it runs, manual list
   # in devices.txt, plus Android 11+ wireless debugging advertised via mdns.
@@ -403,6 +477,8 @@ function Update-Devices {
     $text = (& $ADB devices 2>$null) -join "`n"
     $r = Parse-Devices $text
     $online = @($r.online); $bad = $r.bad
+    $col = Collapse-Online $online
+    $online = @($col.online); $script:aliasOf = $col.alias
   }
   $now = Get-Date
   foreach ($k in @($bad.Keys)) {

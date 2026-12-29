@@ -75,6 +75,7 @@ try {
   $ctlBg = Col '#F7F9FC'
   $logBg = Col '#F7F9FC'
   $logFg = Col '#5F6368'
+  $danger = Col '#C5221F'
 
   # Font sizes are in points; WinForms scales them with DPI automatically.
   $f16b = New-Object System.Drawing.Font('Microsoft YaHei UI', 13, [System.Drawing.FontStyle]::Bold)
@@ -141,6 +142,30 @@ try {
     $global:UFrogSurfaceBorders[$p] = Col $borderHex
     $p.BackColor = Col $fillHex
     $p.Invalidate()
+  }
+
+  # Rounded input: the surface panel draws border/fill, the inner borderless
+  # TextBox is sized to its natural single-line height and centered vertically
+  # with horizontal padding (so placeholder/text never hugs the border).
+  function New-InputField([string]$placeholder) {
+    $p = New-RoundSurface (Px 8) '#DCE1E8' '#F7F9FC'
+    $tb = New-Object System.Windows.Forms.TextBox
+    $tb.AutoSize = $false; $tb.BorderStyle = 'None'
+    $tb.BackColor = $ctlBg; $tb.ForeColor = $off; $tb.Font = $f85
+    $tb.Text = $placeholder
+    $p.Controls.Add($tb); $p.Tag = $tb
+    $p.Add_Click({ param($s, $e) try { [void]$s.Tag.Focus() } catch {} })
+    return $p
+  }
+  function Fit-InputField($p) {
+    $tb = $p.Tag
+    if ($null -eq $tb) { return }
+    $padX = Px 10
+    $tb.Width = [Math]::Max((Px 10), $p.Width - 2 * $padX)
+    $tb.Height = $tb.PreferredHeight
+    $y = [int][Math]::Floor(($p.Height - $tb.Height) / 2)
+    if ($y -lt 0) { $y = 0 }
+    $tb.Location = (Pt $padX $y)
   }
 
   # One button system: 30px height, 8px radius, 1px painted border, same font.
@@ -430,27 +455,38 @@ try {
   $devActiveLbl.AutoSize = $false
   $activeBar.Controls.Add($devActiveLbl)
 
-  $txtDevSearch = New-Object System.Windows.Forms.TextBox
-  $txtDevSearch.AutoSize = $false; $txtDevSearch.BorderStyle = 'None'
-  $txtDevSearch.BackColor = $ctlBg; $txtDevSearch.ForeColor = $off; $txtDevSearch.Font = $f85
-  $txtDevSearch.Text = $UI.devHintSearch
+  $searchBox = New-InputField $UI.devHintSearch
+  $txtDevSearch = $searchBox.Tag
   $txtDevSearch.Add_Enter({ param($s, $e) if ($s.Text -eq $UI.devHintSearch) { $s.Text = ''; $s.ForeColor = $text } })
   $txtDevSearch.Add_Leave({
     param($s, $e)
     if ([string]::IsNullOrWhiteSpace($s.Text)) { $s.Text = $UI.devHintSearch; $s.ForeColor = $off }
   })
-  Bind-Round $txtDevSearch (Px 8)
-  $txtDevSearch.Add_Paint({
-    param($s, $e)
-    if ($s.Width -le 1 -or $s.Height -le 1) { return }
-    $e.Graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-    $p = Round-Path ($s.Width - 1) ($s.Height - 1) (Px 8)
-    $pen = New-Object System.Drawing.Pen($lineBtn, 1)
-    $e.Graphics.DrawPath($pen, $p)
-    $pen.Dispose(); $p.Dispose()
-  })
 
   $btnDevScan = New-UiButton $UI.devScan 100 30 'secondary'
+
+  $btnDevPair = New-UiButton $UI.devPair 100 30 'secondary'
+  $pairPanel = New-RoundSurface (Px 8) '#DCE1E8' '#FFFFFF'
+  $pairPanel.Visible = $false
+  $pairHint = New-Object System.Windows.Forms.Label
+  $pairHint.Text = $UI.devPairHint; $pairHint.Font = $f85; $pairHint.ForeColor = $off
+  $pairHint.AutoSize = $false; $pairHint.AutoEllipsis = $true
+
+  $pairAddrBox = New-InputField $UI.devPairAddr
+  $txtPairAddr = $pairAddrBox.Tag
+  $txtPairAddr.Add_Enter({ param($s, $e) if ($s.Text -eq $UI.devPairAddr) { $s.Text = ''; $s.ForeColor = $text } })
+  $txtPairAddr.Add_Leave({ param($s, $e) if ([string]::IsNullOrWhiteSpace($s.Text)) { $s.Text = $UI.devPairAddr; $s.ForeColor = $off } })
+
+  $pairCodeBox = New-InputField $UI.devPairCode
+  $txtPairCode = $pairCodeBox.Tag
+  $txtPairCode.Add_Enter({ param($s, $e) if ($s.Text -eq $UI.devPairCode) { $s.Text = ''; $s.ForeColor = $text } })
+  $txtPairCode.Add_Leave({ param($s, $e) if ([string]::IsNullOrWhiteSpace($s.Text)) { $s.Text = $UI.devPairCode; $s.ForeColor = $off } })
+
+  $btnPairGo = New-UiButton $UI.devPairGo 72 30 'primary'
+  $pairStatus = New-Object System.Windows.Forms.Label
+  $pairStatus.Text = $UI.devPairStatus; $pairStatus.Font = $f85; $pairStatus.ForeColor = $sub
+  $pairStatus.AutoSize = $false; $pairStatus.AutoEllipsis = $true
+  $pairPanel.Controls.AddRange(@($pairHint, $pairAddrBox, $pairCodeBox, $btnPairGo, $pairStatus))
   $devCountLbl = New-Object System.Windows.Forms.Label
   $devCountLbl.Font = $f85; $devCountLbl.ForeColor = $sub
   $devCountLbl.AutoSize = $false; $devCountLbl.TextAlign = [System.Drawing.ContentAlignment]::MiddleRight
@@ -463,7 +499,7 @@ try {
   $devFlow.Padding = Pad 0 0 0 0; $devFlow.BackColor = $cardBg
 
   $devPanel.Controls.AddRange(@($devTitleLbl, $devCountLbl, $lnkDevAll, $lnkDevClear,
-    $activeBar, $txtDevSearch, $btnDevScan, $devFlow))
+    $activeBar, $searchBox, $btnDevScan, $btnDevPair, $pairPanel, $devFlow))
   $body.Controls.AddRange(@($featTitleLbl, $featMetaLbl, $devPanel))
 
   # ---- Log panel (light surface, same design language) ----
@@ -485,6 +521,104 @@ try {
 
   $script:devItems = New-Object System.Collections.ArrayList
   $script:devAdb = ''
+  $script:devSig = ''
+  $script:pairOpen = $false
+  $script:portScan = $null
+
+  function Test-HostAlive([string]$ip) {
+    try {
+      $ping = New-Object System.Net.NetworkInformation.Ping
+      $rep = $ping.Send($ip, 900)
+      return ($null -ne $rep -and $rep.Status -eq [System.Net.NetworkInformation.IPStatus]::Success)
+    } catch { return $false }
+  }
+
+  function Stop-PortScan {
+    if ($script:portScan) {
+      try { if ($script:portScan.proc -and -not $script:portScan.proc.HasExited) { $script:portScan.proc.Kill() } } catch {}
+      try { Remove-Item -LiteralPath $script:portScan.out -Force -ErrorAction SilentlyContinue } catch {}
+      $script:portScan = $null
+    }
+    if ($btnPairGo -and -not $btnPairGo.Enabled) { $btnPairGo.Enabled = $true; Style-UiButton $btnPairGo 'primary' }
+    if ($btnDevScan -and -not $btnDevScan.Enabled) { $btnDevScan.Enabled = $true; $btnDevScan.Text = $UI.devScan; Style-UiButton $btnDevScan 'secondary' }
+  }
+
+  # mode 'pair': launched right after adb pair succeeded (pairStatus feedback)
+  # mode 'scan': launched from the scan button when a saved wireless endpoint is offline
+  function Start-PortScan([string]$ip, [string]$mode) {
+    Stop-PortScan
+    if ($ip -notmatch '^[0-9A-Za-z_.\-]+$') { return }
+    $out = Join-Path ([System.IO.Path]::GetTempPath()) ('ufrog_port_' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.txt')
+    $script:portScan = @{ proc = $null; out = $out; ip = $ip; mode = $mode; deadline = (Get-Date).AddSeconds(90); busy = $false }
+    try {
+      $psExe = Join-Path $PSHOME 'powershell.exe'
+      $helper = Join-Path $HGDIR 'hg_find_port.ps1'
+      $script:portScan.proc = Start-Process -FilePath $psExe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $helper, '-Ip', $ip, '-Out', $out) -WindowStyle Hidden -PassThru
+    } catch {
+      Log ('port scan spawn failed: ' + $_.Exception.Message)
+      $script:portScan = $null
+      if ($mode -eq 'pair') { $pairStatus.ForeColor = $danger; $pairStatus.Text = $UI.devPairNoPort }
+      return
+    }
+    if ($mode -eq 'pair') {
+      $btnPairGo.Enabled = $false; Style-UiButton $btnPairGo 'disabled'
+      $pairStatus.ForeColor = $accent; $pairStatus.Text = $UI.devPairLocating
+    } else {
+      $btnDevScan.Enabled = $false; $btnDevScan.Text = $UI.devScanning; Style-UiButton $btnDevScan 'disabled'
+    }
+    Log ('port scan start: ' + $ip + ' (' + $mode + ')')
+  }
+
+  function Update-PortScan {
+    if (-not $script:portScan) { return }
+    $ps = $script:portScan
+    if ($ps.busy) { return }
+    $done = $false; $ports = @()
+    if (Test-Path -LiteralPath $ps.out) {
+      $lines = @(Get-Content -LiteralPath $ps.out -ErrorAction SilentlyContinue)
+      if ($lines -contains 'DONE') {
+        $done = $true
+        foreach ($ln in $lines) { if ($ln -match '^OPEN (\d+)$') { $ports += [int]$Matches[1] } }
+      }
+    }
+    if (-not $done) {
+      $expired = ((Get-Date) -gt $ps.deadline)
+      $dead = $false
+      if ($ps.proc) { try { $dead = $ps.proc.HasExited } catch { $dead = $true } }
+      if ($dead -or $expired) { $done = $true } else { return }
+    }
+    $ps.busy = $true
+    try {
+      $linked = ''
+      if ($ports.Count -gt 0) {
+        if (-not $script:devAdb) { $script:devAdb = HG-Find-Adb }
+        foreach ($pt in $ports) {
+          $ep = $ps.ip + ':' + $pt
+          try {
+            if (HG-Connect-Endpoint $script:devAdb $ep) { $linked = $ep; break }
+          } catch { Log ('port connect failed ' + $ep + ': ' + $_.Exception.Message) }
+        }
+      }
+      if ($linked) {
+        try { HG-Save-Endpoint $HGDIR $linked } catch { Log ('save endpoint failed: ' + $_.Exception.Message) }
+        Log ('port linked: ' + $linked)
+      } elseif ($ps.mode -eq 'pair') {
+        Log ('port scan none, open ports=' + ($ports -join ','))
+      }
+      if ($ps.mode -eq 'pair') {
+        if ($linked) {
+          $pairStatus.ForeColor = $ok; $pairStatus.Text = ($UI.devPairLinked -f $linked)
+          try { Refresh-Devices } catch { Log ('pair refresh failed: ' + $_.Exception.Message) }
+        } else {
+          $pairStatus.ForeColor = $danger; $pairStatus.Text = $UI.devPairNoPort
+        }
+      } else {
+        if ($linked) { try { Refresh-Devices } catch { Log ('scan refresh failed: ' + $_.Exception.Message) } }
+      }
+    } finally {
+      Stop-PortScan
+    }
+  }
 
   function Update-DevCounters {
     $sel = @($script:devItems | Where-Object { $_.checked })
@@ -618,6 +752,11 @@ try {
     if (-not $script:devAdb) { $script:devAdb = HG-Find-Adb }
     $saved = @(HG-Read-Saved $SELFILE)
     $items = @(HG-Scan-Devices $script:devAdb $HGDIR $saved $UI)
+    $sig = ($items | ForEach-Object {
+      $_.serial + '|' + $_.label + '|' + $_.kind + '|' + [string]$_.online + '|' + [string]$_.checked + '|' + $_.status
+    }) -join ';'
+    if ($sig -eq $script:devSig -and $script:devItems.Count -eq $items.Count) { return }
+    $script:devSig = $sig
     $script:devItems = New-Object System.Collections.ArrayList
     foreach ($it in $items) { [void]$script:devItems.Add($it) }
     Rebuild-DevList
@@ -626,10 +765,56 @@ try {
   $txtDevSearch.Add_TextChanged({ param($s, $e) Rebuild-DevList })
   $btnDevScan.Add_Click({
     param($s, $e)
-    $s.Text = $UI.devScanning; $s.Enabled = $false; $form.Refresh()
+    $s.Text = $UI.devScanning; $s.Enabled = $false; Style-UiButton $s 'disabled'; $form.Refresh()
     try { Refresh-Devices } catch { Log ('scan devices failed: ' + $_.Exception.Message) }
-    $s.Text = $UI.devScan; $s.Enabled = $true
+    $off = @($script:devItems | Where-Object { (-not $_.online) -and ($_.serial -match '^[0-9A-Za-z_.\-]+:\d+$') })
+    if ($off.Count -gt 0 -and (Test-HostAlive ($off[0].serial -replace ':\d+$', ''))) {
+      Start-PortScan ($off[0].serial -replace ':\d+$', '') 'scan'
+      return
+    }
+    $s.Text = $UI.devScan; $s.Enabled = $true; Style-UiButton $s 'secondary'
     Rebuild-DevList
+  })
+
+  $btnDevPair.Add_Click({
+    param($s, $e)
+    $script:pairOpen = -not $script:pairOpen
+    $s.Text = $(if ($script:pairOpen) { $UI.devPairClose } else { $UI.devPair })
+    if ($script:pairOpen -and $form.Height -lt (Px 840)) { $form.Height = Px 840 }
+    Layout-Cards
+    if ($script:pairOpen) { [void]$txtPairAddr.Focus() }
+  })
+  $txtPairAddr.Add_KeyDown({
+    param($s, $e)
+    if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Enter) { $e.SuppressKeyPress = $true; [void]$txtPairCode.Focus() }
+  })
+  $txtPairCode.Add_KeyDown({
+    param($s, $e)
+    if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Enter) { $e.SuppressKeyPress = $true; $btnPairGo.PerformClick() }
+  })
+  $btnPairGo.Add_Click({
+    param($s, $e)
+    if (-not $script:devAdb) { $script:devAdb = HG-Find-Adb }
+    $addr = $txtPairAddr.Text.Trim(); if ($addr -eq $UI.devPairAddr) { $addr = '' }
+    $code = $txtPairCode.Text.Trim(); if ($code -eq $UI.devPairCode) { $code = '' }
+    $s.Enabled = $false; Style-UiButton $s 'disabled'
+    $pairStatus.ForeColor = $accent; $pairStatus.Text = $UI.devPairing; $form.Refresh()
+    $res = $null
+    try { $res = HG-Pair-Device $script:devAdb $addr $code } catch { $res = @{ ok = $false; reason = 'adb'; message = $_.Exception.Message } }
+    $s.Enabled = $true; Style-UiButton $s 'primary'
+    if ($res.ok) {
+      $pairStatus.ForeColor = $ok; $pairStatus.Text = $UI.devPairOk
+      $txtPairAddr.Text = $UI.devPairAddr; $txtPairAddr.ForeColor = $off
+      $txtPairCode.Text = $UI.devPairCode; $txtPairCode.ForeColor = $off
+      Log ('pair ok: ' + $addr)
+      Start-PortScan ($addr -replace ':\d+$', '') 'pair'
+    } else {
+      $map = @{ empty = $UI.devPairEmpty; addr = $UI.devPairBadAddr; code = $UI.devPairBadCode }
+      if ($map.ContainsKey($res.reason)) { $msg = $map[$res.reason] }
+      else { $msg = ($UI.devPairFail -f $(if ($res.message) { $res.message } else { 'adb pair failed' })) }
+      $pairStatus.ForeColor = $danger; $pairStatus.Text = $msg
+      Log ('pair failed: ' + $res.reason + ' ' + $res.message)
+    }
   })
   $lnkDevAll.Add_Click({
     param($s, $e)
@@ -762,7 +947,9 @@ try {
       $u.row.Size = Sz ($cardW - (Px 32)) (Px 30)
     }
     $devTop = (Px 44) + $rows * $stride
+    $pairH = Px 102
     $devH = Px 220
+    if ($script:pairOpen) { $devH += $pairH + (Px 8) }
     $devPanel.Location = (Pt (Px 16) $devTop)
     $devPanel.Size = Sz $avail $devH
     $dw = $devPanel.ClientSize.Width
@@ -777,9 +964,28 @@ try {
     $devActiveLbl.Size = Sz ($activeBar.Width - (Px 20)) (Px 18)
     $devActiveLbl.AutoEllipsis = $true
     $btnDevScan.Location = (Pt ($dw - (Px 16) - $btnDevScan.Width) (Px 94))
-    $txtDevSearch.Location = (Pt (Px 16) (Px 94))
-    $txtDevSearch.Size = Sz ($btnDevScan.Left - (Px 8) - (Px 16)) (Px 30)
-    $devFlow.Location = (Pt (Px 16) (Px 134))
+    $btnDevPair.Location = (Pt ($btnDevScan.Left - (Px 8) - $btnDevPair.Width) (Px 94))
+    $searchBox.Location = (Pt (Px 16) (Px 94))
+    $searchBox.Size = Sz ($btnDevPair.Left - (Px 8) - (Px 16)) (Px 30)
+    Fit-InputField $searchBox
+    $pairPanel.Visible = [bool]$script:pairOpen
+    if ($script:pairOpen) {
+      $pairPanel.Location = (Pt (Px 16) (Px 134))
+      $pairPanel.Size = Sz ($dw - (Px 32)) $pairH
+      $pw = $pairPanel.ClientSize.Width
+      $pairHint.Location = (Pt (Px 10) (Px 9))
+      $pairHint.Size = Sz ($pw - (Px 20)) (Px 18)
+      $btnPairGo.Location = (Pt ($pw - (Px 10) - $btnPairGo.Width) (Px 33))
+      $pairCodeBox.Location = (Pt ($btnPairGo.Left - (Px 8) - (Px 118)) (Px 33))
+      $pairCodeBox.Size = Sz (Px 118) (Px 30)
+      Fit-InputField $pairCodeBox
+      $pairAddrBox.Location = (Pt (Px 10) (Px 33))
+      $pairAddrBox.Size = Sz ($pairCodeBox.Left - (Px 8) - (Px 10)) (Px 30)
+      Fit-InputField $pairAddrBox
+      $pairStatus.Location = (Pt (Px 10) (Px 71))
+      $pairStatus.Size = Sz ($pw - (Px 20)) (Px 18)
+    }
+    $devFlow.Location = (Pt (Px 16) $(if ($script:pairOpen) { (Px 134) + $pairH + (Px 8) } else { (Px 134) }))
     $devFlow.Size = Sz ($dw - (Px 32)) (Px 72)
 
     $logTop = $devTop + $devH + (Px 12)
@@ -921,6 +1127,9 @@ try {
     $script:exiting = $true
     $script:timer.Stop()
     try { $script:fast.Stop() } catch {}
+    if ($script:portScan) {
+      try { if ($script:portScan.proc -and -not $script:portScan.proc.HasExited) { $script:portScan.proc.Kill() } } catch {}
+    }
     try { Stop-AllForExit } catch { Log ('exit stop error: ' + $_.Exception.Message) }
     $ni.Visible = $false
     $ni.Dispose()
@@ -1005,7 +1214,17 @@ try {
   Refresh-All
   $script:timer = New-Object System.Windows.Forms.Timer
   $script:timer.Interval = 3000
-  $script:timer.Add_Tick({ param($sender, $e) try { Refresh-All } catch { Log ('tick: ' + $_.Exception.Message) } })
+  $script:devTick = 0
+  $script:timer.Add_Tick({
+    param($sender, $e)
+    try { Update-PortScan } catch { Log ('port scan tick failed: ' + $_.Exception.Message) }
+    try { Refresh-All } catch { Log ('tick: ' + $_.Exception.Message) }
+    $script:devTick++
+    if ($script:devTick -ge 5 -and -not $DemoDevices) {
+      $script:devTick = 0
+      try { Refresh-Devices } catch { Log ('auto scan devices failed: ' + $_.Exception.Message) }
+    }
+  })
   $script:timer.Start()
   $script:fast = New-Object System.Windows.Forms.Timer
   $script:fast.Interval = 250
