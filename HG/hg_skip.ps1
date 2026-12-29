@@ -31,6 +31,10 @@ $KW_WAIT = -join ([char[]](0x53EF,0x7EE7,0x7EED,0x4E0A,0x6ED1,0x89C2,0x770B))
 $KW_AD = -join ([char[]](0x5E7F,0x544A))
 $PAT_ADTAG = 'content-desc="' + $KW_AD + '"[^>]*bounds="\[[1-9]'
 $ErrorActionPreference = 'SilentlyContinue'
+# adb on Windows prints localized messages (e.g. the Chinese WinSock error
+# text) as UTF-8, while PowerShell 5.1 decodes native command output with the
+# ANSI code page (GBK on zh-CN), which turns those messages into mojibake.
+try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}
 $script:devs = @{}
 $script:badSeen = @{}
 $script:connSeen = @{}
@@ -463,7 +467,7 @@ function Update-Devices {
       $tried = $true
       if ($co -notmatch 'connected to') {
         $now0 = Get-Date
-        if (-not $script:connSeen.ContainsKey($t) -or ($now0 - $script:connSeen[$t]).TotalSeconds -ge 300) {
+        if (-not $script:connSeen.ContainsKey($t) -or ($now0 - $script:connSeen[$t]).TotalSeconds -ge 1800) {
           $script:connSeen[$t] = $now0
           $msg = ($co -replace '\s+', ' ').Trim()
           if ($msg.Length -gt 90) { $msg = $msg.Substring(0, 90) }

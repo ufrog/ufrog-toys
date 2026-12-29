@@ -3,6 +3,10 @@
 # All display strings are supplied by the caller via $Labels (hub_ui.json).
 # No UI code here; only adb queries, target discovery and selected.txt I/O.
 
+# adb prints localized messages as UTF-8; PowerShell 5.1 decodes native output
+# with the ANSI code page instead. Switch to UTF-8 so error text stays readable.
+try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}
+
 function HG-Find-Adb {
   $androws = Join-Path $env:ProgramFiles 'Tencent\Androws\Application'
   if (Test-Path -LiteralPath $androws) {
