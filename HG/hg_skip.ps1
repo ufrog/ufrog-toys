@@ -19,9 +19,9 @@ $SELFILE = Join-Path $BASE 'selected.txt'
 $LOG = Join-Path $BASE 'hg_skip.log'
 $REMOTE = '/sdcard/hg_w.xml'
 $REMOTE_PNG = '/sdcard/hg_s.png'
-$COOL_MS = 6000
-$POLL_MS = 800
-$MAX_PER_MIN = 3
+$COOL_MS = 2000
+$POLL_MS = 300
+$MAX_PER_MIN = 6
 # com.kylin.read = Androws build, com.phoenix.read = phone/tablet app.
 $PKG_RE = 'package=(com\.kylin\.read|com\.phoenix\.read)'
 # Keywords via codepoints so this file stays pure ASCII (PS 5.1 GBK issue).
@@ -96,6 +96,7 @@ function New-DevState($serial) {
     lastDiag = ''
     swipeErr = ''
     lastFailNote = [DateTime]::MinValue
+    lastSkipNote = [DateTime]::MinValue
     uiState = '-'
     uiWhy = ''
     dispLen = 0
@@ -325,11 +326,9 @@ function Invoke-Device($st) {
   $hit = $false; $why = ''; $uiOk = $false
   if ($st.w -gt $st.h) {
     if (Is-EmulatorSerial $st.serial) {
-      # Androws emulator window (landscape): pixel check is fast; UI dump
-      # often stalls in this container, so only try it occasionally.
-      if (($st.round % 2) -eq 0) {
-        if (Is-LandscapeAd $st) { $hit = $true; $why = $st.kind }
-      }
+      # Androws emulator window (landscape): pixel check every cycle so an ad
+      # is never left playing for an extra empty round; UI dump only as fallback.
+      if (Is-LandscapeAd $st) { $hit = $true; $why = $st.kind }
       if (-not $hit -and ($st.round % 8 -eq 0)) { $uiOk = Read-UiHit $st; if ($uiOk) { $hit = $true; $why = 'ui:' + $st.uiWhy } }
     } else {
       # Real phone/tablet: the pixel heuristics misfire on ordinary landscape
@@ -364,7 +363,10 @@ function Invoke-Device($st) {
           Note ('[' + $st.label + '] SWIPE FAILED d=' + $st.disp + ' ' + $st.w + 'x' + $st.h + $hint)
         }
       }
-    } else { Note ('[' + $st.label + '] skip (cooldown/limit) since=' + [int]$since + 'ms count=' + $st.stamps.Count) }
+    } elseif (((Get-Date) - $st.lastSkipNote).TotalSeconds -ge 20) {
+      $st.lastSkipNote = Get-Date
+      Note ('[' + $st.label + '] skip (cooldown/limit) since=' + [int]$since + 'ms count=' + $st.stamps.Count)
+    }
   }
   if (((Get-Date) - $st.lastHb).TotalSeconds -ge 60) {
     $st.lastHb = Get-Date

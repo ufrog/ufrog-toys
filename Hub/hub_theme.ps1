@@ -9,7 +9,14 @@ using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
+public class RoundInfo {
+  public int Radius;
+  public Color Border;
+  public RoundInfo(int r, Color b) { Radius = r; Border = b; }
+}
 public static class HubUi {
+  private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Control, RoundInfo> Meta =
+    new System.Runtime.CompilerServices.ConditionalWeakTable<Control, RoundInfo>();
   public static GraphicsPath RoundPath(int w, int h, int r) {
     if (r < 1) r = 1;
     int d = Math.Min(w, h);
@@ -32,6 +39,35 @@ public static class HubUi {
   }
   public static EventHandler RoundResizeHandler(int r) {
     return delegate(object s, EventArgs e) { ApplyRound((Control)s, r); };
+  }
+  // Single source of truth for rounded clip + 1px painted border. Both radius
+  // and color live in C# so event handlers never depend on PowerShell scopes.
+  public static void AttachRounded(Control c, int r, Color border) {
+    if (c == null) return;
+    Meta.Remove(c);
+    Meta.Add(c, new RoundInfo(r, border));
+    ApplyRound(c, r);
+    c.Resize += delegate(object s, EventArgs e) {
+      RoundInfo i;
+      if (Meta.TryGetValue((Control)s, out i)) ApplyRound((Control)s, i.Radius);
+    };
+    c.Paint += delegate(object s, PaintEventArgs e) {
+      Control cc = (Control)s;
+      RoundInfo i;
+      if (!Meta.TryGetValue(cc, out i) || cc.Width <= 1 || cc.Height <= 1) return;
+      e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+      using (GraphicsPath p = RoundPath(cc.Width - 1, cc.Height - 1, i.Radius))
+      using (Pen pen = new Pen(i.Border, 1))
+        e.Graphics.DrawPath(pen, p);
+    };
+  }
+  public static void SetBorder(Control c, Color border) {
+    if (c == null) return;
+    RoundInfo i;
+    if (Meta.TryGetValue(c, out i)) { i.Border = border; c.Invalidate(); }
+  }
+  public static void Forget(Control c) {
+    if (c != null) Meta.Remove(c);
   }
 }
 '@
@@ -96,8 +132,6 @@ $global:UFrogTheme = @{
     log = (New-Object System.Drawing.Font('Consolas', 9))
   }
 }
-$global:UFrogSurfaceBorders = @{}
-$global:UFrogButtonBorders = @{}
 
 function Px([int]$v) { return [int][Math]::Round($v * $script:scale) }
 function TCol([string]$key) {
@@ -130,36 +164,23 @@ function Bind-Round($c, [int]$r) {
   $c.Add_Resize([HubUi]::RoundResizeHandler($r))
 }
 
-# Rounded surface with a 1px painted border; Region clips the corners.
+# Rounded surface with a 1px painted border; clip and border share one C# source.
 function New-UiSurface([int]$r, [string]$borderKey, [string]$fillKey) {
   $p = New-Object System.Windows.Forms.Panel
   $p.BackColor = TCol $fillKey
   $p.BorderStyle = 'None'
-  $global:UFrogSurfaceBorders[$p] = TCol $borderKey
-  Bind-Round $p $r
-  $paint = {
-    param($s, $e)
-    $c = $global:UFrogSurfaceBorders[$s]
-    if ($null -eq $c -or $s.Width -le 1 -or $s.Height -le 1) { return }
-    $e.Graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-    $path = [HubUi]::RoundPath(($s.Width - 1), ($s.Height - 1), $r)
-    $pen = New-Object System.Drawing.Pen($c, 1)
-    $e.Graphics.DrawPath($pen, $path)
-    $pen.Dispose(); $path.Dispose()
-  }.GetNewClosure()
-  $p.Add_Paint($paint)
+  [HubUi]::AttachRounded($p, $r, (TCol $borderKey))
   return $p
 }
 function Style-UiSurface($p, [string]$borderKey, [string]$fillKey) {
   if ($null -eq $p) { return }
-  $global:UFrogSurfaceBorders[$p] = TCol $borderKey
+  [HubUi]::SetBorder($p, (TCol $borderKey))
   $p.BackColor = TCol $fillKey
   $p.Invalidate()
 }
 function Remove-UiControl($c) {
   if ($null -eq $c) { return }
-  $global:UFrogSurfaceBorders.Remove($c)
-  $global:UFrogButtonBorders.Remove($c)
+  [HubUi]::Forget($c)
   foreach ($ch in @($c.Controls)) { Remove-UiControl $ch }
 }
 
@@ -222,7 +243,7 @@ function Style-UiButton($b, [string]$role) {
     $b.FlatAppearance.MouseOverBackColor = TCol 'btnHover'
     $b.FlatAppearance.MouseDownBackColor = TCol 'btnPress'
   }
-  $global:UFrogButtonBorders[$b] = $bc
+  [HubUi]::SetBorder($b, $bc)
   $b.Invalidate()
 }
 function New-UiButton([string]$caption, [int]$w, [string]$role, [int]$h = 0) {
@@ -230,19 +251,8 @@ function New-UiButton([string]$caption, [int]$w, [string]$role, [int]$h = 0) {
   $b = New-Object System.Windows.Forms.Button
   $b.Text = $caption
   $b.Size = Sz (Px $w) (Px $h)
+  [HubUi]::AttachRounded($b, (Px $global:UFrogTheme.metrics.radiusControl), (TCol 'lineBtn'))
   Style-UiButton $b $role
-  $r = Px $global:UFrogTheme.metrics.radiusControl
-  Bind-Round $b $r
-  $b.Add_Paint({
-    param($s, $e)
-    $bc = $global:UFrogButtonBorders[$s]
-    if ($null -eq $bc -or $s.Width -le 1 -or $s.Height -le 1) { return }
-    $e.Graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-    $p = [HubUi]::RoundPath(($s.Width - 1), ($s.Height - 1), $r)
-    $pen = New-Object System.Drawing.Pen($bc, 1)
-    $e.Graphics.DrawPath($pen, $p)
-    $pen.Dispose(); $p.Dispose()
-  })
   return $b
 }
 

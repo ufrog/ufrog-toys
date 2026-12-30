@@ -65,7 +65,7 @@ uFrog Toys 是一个常驻 Windows 系统托盘的小工具箱，只用系统自
 
 **工作原理**
 
-- 每 10 秒扫描一次 `adb devices`（以及 `adb mdns services`、`devices.txt`），发现 / 掉线记 `device online / offline`；每台设备独立维护 display、分辨率、冷却时间和每分钟次数，每 800ms 轮询一轮。
+- 每 10 秒扫描一次 `adb devices`（以及 `adb mdns services`、`devices.txt`），发现 / 掉线记 `device online / offline`；每台设备独立维护 display、分辨率、冷却时间和每分钟次数，每 300ms 轮询一轮。
 - 每台设备上找 `com.kylin.read`（应用宝）或 `com.phoenix.read`（手机 / 平板）的可见窗口，动态识别其 display 与 `cur=WxH`（display 编号和横竖屏尺寸随窗口变化，每 10 轮复核一次）。
 - **竖屏**：`uiautomator dump` 读取 UI 树，命中「上滑继续观看短剧 / 上滑继续看短剧」提示或带有效 bounds 的「广告」角标即判定为广告；若只看到「可继续上滑观看」倒计时文案，则先等倒计时结束再滑。
 - **横屏（应用宝模拟器）**：横屏下 `uiautomator` 经常报 `could not get idle state`，改为优先截屏做像素判定：
@@ -73,7 +73,7 @@ uFrog Toys 是一个常驻 Windows 系统托盘的小工具箱，只用系统自
   - `edge-cta`：铺满全屏的横屏视频，右下角应用自绘的橙色「查看详情」按钮像素占比 > 6%。
   - UI 树仅每 8 轮兜底一次。
 - **横屏（手机 / 平板）**：不用像素判定（普通横屏播放本来就是竖版素材加黑边，还有 App 自绘的橙色金币按钮，像素规则会误判），只用 UI 树判定：命中上滑提示、`content-desc="广告"` 角标才算广告。
-- 命中后通过 `adb shell input swipe` 垂直上滑（应用宝的虚拟 display 会带 `-d <display>`，手机的 0 号 display 用标准命令，兼容旧版 Android），冷却 6 秒、每分钟最多 3 次，避免过渡帧被连续划走。
+- 命中后通过 `adb shell input swipe` 垂直上滑（应用宝的虚拟 display 会带 `-d <display>`，手机的 0 号 display 用标准命令，兼容旧版 Android），冷却 2 秒、每分钟最多 6 次，兼顾快速跳过与防连续误划。
 - 日志写在 `HG\hg_skip.log`，每行带 `[设备型号]` 前缀：`SWIPE <来源> ...` 为实际滑动记录，`HB ...` 为每 60 秒心跳（含判定指标，便于调阈值）。
 
 ### 红果置顶（`TOPMOST/`）
