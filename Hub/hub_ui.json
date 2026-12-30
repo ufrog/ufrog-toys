@@ -65,5 +65,18 @@
   "sep": " · ",
   "featSection": "功能",
   "featMeta": "{0} 个功能 · {1} 运行中",
-  "logRecent": "最近 60 行"
+  "logRecent": "最近 60 行",
+  "featDesc": {
+    "hg": "自动划走广告 · 应用宝 / 手机 / 平板",
+    "topmost": "让红果窗口始终显示在其他窗口之上"
+  },
+  "topmostTitle": "红果置顶 · 运行状态",
+  "topmostAdmin": "需管理员权限",
+  "topmostHint": "首次启动会弹一次 UAC；之后每秒检查 Androws 中的红果窗口并保持置顶，停止无需 UAC。",
+  "topmostWindow": "当前窗口",
+  "topmostNoWindow": "未检测到红果窗口",
+  "topmostKeyword": "红果",
+  "topmostProc": "进程状态",
+  "topmostProcStopped": "已停止 · PID 文件清理完成",
+  "topmostProcRunning": "运行中 · PID {0}"
 }
