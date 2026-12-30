@@ -17,6 +17,7 @@ Hub/devscan.json
 .workbuddy/
 *.tmp
 *.lnk
+*.miora
 
 # 已停用的旧 Node 版面板（仅本地保留，不发布）
 Hub/server.js
