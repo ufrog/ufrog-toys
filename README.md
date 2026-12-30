@@ -106,7 +106,7 @@ ufrog-toys/
 ├─ HG/                       # 内置功能示例：红果跳广告
 │  ├─ feature.json
 │  ├─ hg_skip.ps1            # 多设备轮询 + 广告判定 + 上滑
-│  ├─ hg_devices.ps1         # 设备发现 / 勾选持久化（Hub 主页直接调用）
+│  ├─ hg_devices.ps1         # 设备发现 / 勾选持久化（由 Hub 后台扫描子进程调用）
 │  ├─ hg_stop.ps1 / hg_stop.bat
 │  ├─ hg_start.bat
 │  ├─ devices.txt            # 可选：无线设备地址（本地配置，不入库）
@@ -178,7 +178,7 @@ ufrog-toys/
 - **开机自启存在哪？** `%APPDATA%\Microsoft\Windows\Start Menu\Programs\uFrog Toys.lnk`，取消勾选即删除。
 - **脚本执行策略/杀软提示？** 启动参数已带 `-ExecutionPolicy Bypass -NoProfile`，只执行本目录内的脚本。
 - **手机 / 平板能识别到广告但滑不动，日志里是 `SWIPE FAILED ... reason=INJECT_EVENTS`？** 系统拒绝了 ADB 模拟输入。小米 / HyperOS 需在「开发者选项」里额外打开 **USB 调试（安全设置）**（允许通过 USB 调试修改权限或模拟点击），打开后脚本立刻恢复，无需重启；其他品牌检查是否关闭了「USB 调试（安全设置）」类选项或开启了「禁止模拟点击」。
-- **修改脚本后界面错乱或报错？** `hub_tray.ps1` 与 `hub_theme.ps1` 需保持纯 ASCII + CRLF（PowerShell 5.1 读无 BOM 的 UTF-8 会按 GBK 解析），中文文案统一放在 `hub_ui.json`；界面样式请复用 `hub_theme.ps1` 的 token 与控件工厂。
+- **修改脚本后界面错乱或报错？** `hub_tray.ps1`、`hub_theme.ps1`、`hub_devscan.ps1` 需保持纯 ASCII + CRLF（PowerShell 5.1 读无 BOM 的 UTF-8 会按 GBK 解析），中文文案统一放在 `hub_ui.json`；界面样式请复用 `hub_theme.ps1` 的 token 与控件工厂。
 
 ## 声明
 

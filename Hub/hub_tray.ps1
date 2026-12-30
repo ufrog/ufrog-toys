@@ -1200,6 +1200,15 @@ try {
     $form.StartPosition = 'Manual'
     $form.Location = (Pt (Px 20) (Px 20))
     $form.Show(); $form.Update()
+    # Let the background device scan finish so real-device screenshots show the list.
+    if (-not $DemoDevices) {
+      $sw = [System.Diagnostics.Stopwatch]::StartNew()
+      while ($sw.Elapsed.TotalSeconds -lt 15 -and -not (Test-Path -LiteralPath $DEVSCAN_OUT)) {
+        Start-Sleep -Milliseconds 200
+      }
+      try { Apply-DevScan } catch {}
+      Start-Sleep -Milliseconds 300
+    }
     Layout-All
     Start-Sleep -Milliseconds 400
     $bmp = New-Object System.Drawing.Bitmap($form.Width, $form.Height)
