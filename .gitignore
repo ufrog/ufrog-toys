@@ -11,6 +11,7 @@ HG/hg_capture.ps1
 TOPMOST/stop.flag
 TOPMOST/topmost.pid
 Hub/*.png
+Hub/devscan.json
 
 # 本地私有 / 临时文件
 .workbuddy/

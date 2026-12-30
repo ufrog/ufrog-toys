@@ -37,6 +37,43 @@ public static class HubNative {
 }
 '@
 }
+# WMI process enumeration is slow (hundreds of ms, seconds under load). Run it
+# on a ThreadPool worker and let the UI thread only read the cached result.
+if (-not ('HubProcScan' -as [type])) {
+  Add-Type -ReferencedAssemblies @('System.Management') -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Management;
+using System.Threading;
+public static class HubProcScan {
+  private static string[] _rows = new string[0];
+  private static DateTime _at = DateTime.MinValue;
+  private static int _busy = 0;
+  public static void RefreshSync() {
+    List<string> list = new List<string>();
+    using (ManagementObjectSearcher s = new ManagementObjectSearcher("SELECT ProcessId, CommandLine FROM Win32_Process")) {
+      foreach (ManagementObject o in s.Get()) {
+        using (o) {
+          string cl = o["CommandLine"] as string;
+          if (!string.IsNullOrEmpty(cl)) list.Add(Convert.ToString(o["ProcessId"]) + "\t" + cl);
+        }
+      }
+    }
+    _rows = list.ToArray();
+    _at = DateTime.UtcNow;
+  }
+  public static void Request() {
+    if (Interlocked.Exchange(ref _busy, 1) != 0) return;
+    ThreadPool.QueueUserWorkItem(delegate(object state) {
+      try { RefreshSync(); } catch { }
+      finally { Interlocked.Exchange(ref _busy, 0); }
+    });
+  }
+  public static string[] Rows { get { return _rows; } }
+  public static DateTime AtUtc { get { return _at; } }
+}
+'@
+}
 [void][HubNative]::SetProcessDPIAware()
 try { [void][HubNative]::SetCurrentProcessExplicitAppUserModelID('Ufrog.Toys') } catch {}
 $script:scale = 1.0
@@ -49,6 +86,7 @@ $BASE = $PSScriptRoot
 $ROOT = Split-Path -Parent $BASE
 $ERRLOG = Join-Path $BASE 'hub_tray.log'
 $UIFILE = Join-Path $BASE 'hub_ui.json'
+$DEVSCAN_OUT = Join-Path $BASE 'devscan.json'
 
 function Log([string]$m) {
   $s = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $m + ' scale=' + $script:scale
@@ -133,9 +171,9 @@ try {
     return @($list | Sort-Object { $_.name })
   }
 
-  function Update-Status {
-    $procs = @()
-    try { $procs = @(Get-CimInstance Win32_Process | Select-Object ProcessId, CommandLine) } catch { return }
+  function Update-Status([bool]$request = $true) {
+    if ($request) { try { [HubProcScan]::Request() } catch {} }
+    $rows = @([HubProcScan]::Rows)
     foreach ($f in $script:features) {
       $f.running = $false; $f.pid = $null
       if ($f.pidFile) {
@@ -155,9 +193,11 @@ try {
       if (-not $f.match) { continue }
       try {
         $re = New-Object System.Text.RegularExpressions.Regex($f.match)
-        foreach ($p in $procs) {
-          if ($p.CommandLine -and $re.IsMatch($p.CommandLine)) {
-            $f.running = $true; $f.pid = [int]$p.ProcessId; break
+        foreach ($row in $rows) {
+          $tab = $row.IndexOf("`t")
+          if ($tab -lt 0) { continue }
+          if ($re.IsMatch($row.Substring($tab + 1))) {
+            $f.running = $true; $f.pid = [int]$row.Substring(0, $tab); break
           }
         }
       } catch {}
@@ -376,6 +416,10 @@ try {
   $script:devItems = New-Object System.Collections.ArrayList
   $script:devAdb = ''
   $script:devSig = ''
+  $script:devScanProc = $null
+  $script:devScanAt = [DateTime]::MinValue
+  $script:devScanRead = [DateTime]::MinValue
+  $script:devScanManual = $false
   $script:pairOpen = $false
   $script:portScan = $null
 
@@ -400,6 +444,7 @@ try {
   # mode 'pair': launched right after adb pair succeeded (pairStatus feedback)
   # mode 'scan': launched from the scan button when a saved wireless endpoint is offline
   function Start-PortScan([string]$ip, [string]$mode) {
+    $script:devScanManual = $false
     Stop-PortScan
     if ($ip -notmatch '^[0-9A-Za-z_.\-]+$') { return }
     $out = Join-Path ([System.IO.Path]::GetTempPath()) ('ufrog_port_' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.txt')
@@ -462,12 +507,12 @@ try {
       if ($ps.mode -eq 'pair') {
         if ($linked) {
           $pairStatus.ForeColor = TCol 'ok'; $pairStatus.Text = ($UI.devPairLinked -f $linked)
-          try { Refresh-Devices } catch { Log ('pair refresh failed: ' + $_.Exception.Message) }
+          try { Start-DevScan $true } catch { Log ('pair refresh failed: ' + $_.Exception.Message) }
         } else {
           $pairStatus.ForeColor = TCol 'danger'; $pairStatus.Text = $UI.devPairNoPort
         }
       } else {
-        if ($linked) { try { Refresh-Devices } catch { Log ('scan refresh failed: ' + $_.Exception.Message) } }
+        if ($linked) { try { Start-DevScan $true } catch { Log ('scan refresh failed: ' + $_.Exception.Message) } }
       }
     } finally {
       Stop-PortScan
@@ -596,33 +641,76 @@ try {
     Update-DevCounters
   }
 
-  function Refresh-Devices {
+  # adb connect / mdns / getprop can block for many seconds on stale endpoints.
+  # Run the whole discovery in a hidden child process and consume its JSON here.
+  function Start-DevScan([bool]$force = $false) {
     if (-not (Get-Command HG-Scan-Devices -ErrorAction SilentlyContinue)) { return }
     if (-not $script:devAdb) { $script:devAdb = HG-Find-Adb }
-    $saved = @(HG-Read-Saved $SELFILE)
-    $items = @(HG-Scan-Devices $script:devAdb $HGDIR $saved $UI)
+    $proc = $script:devScanProc
+    if ($proc) {
+      $exited = $false
+      try { $exited = $proc.HasExited } catch { $exited = $true }
+      $age = ((Get-Date) - $script:devScanAt).TotalSeconds
+      if (-not $exited -and $age -lt 45) {
+        if (-not $force) { return }
+        try { $proc.Kill() } catch {}
+        $script:devScanProc = $null
+      } elseif ($exited -or $age -ge 45) { $script:devScanProc = $null }
+    }
+    try {
+      $psExe = Join-Path $PSHOME 'powershell.exe'
+      $helper = Join-Path $BASE 'hub_devscan.ps1'
+      $argLine = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Quote-Arg $helper),
+        '-Adb', (Quote-Arg $script:devAdb), '-Base', (Quote-Arg $HGDIR),
+        '-Selected', (Quote-Arg $SELFILE), '-Out', (Quote-Arg $DEVSCAN_OUT),
+        '-UiFile', (Quote-Arg $UIFILE)) -join ' '
+      $script:devScanProc = Start-Process -FilePath $psExe -ArgumentList $argLine -WindowStyle Hidden -PassThru
+      $script:devScanAt = Get-Date
+    } catch { Log ('dev scan spawn failed: ' + $_.Exception.Message) }
+  }
+
+  function Apply-DevScan {
+    if ($script:devScanManual -and $script:devScanProc) {
+      $dead = $false; try { $dead = $script:devScanProc.HasExited } catch { $dead = $true }
+      if ($dead -and ((Get-Date) - $script:devScanAt).TotalSeconds -ge 45) {
+        $script:devScanManual = $false; $script:devScanProc = $null
+        $btnDevScan.Text = $UI.devScan; $btnDevScan.Enabled = $true; Style-UiButton $btnDevScan 'secondary'
+      }
+    }
+    if (-not (Test-Path -LiteralPath $DEVSCAN_OUT)) { return }
+    $fi = Get-Item -LiteralPath $DEVSCAN_OUT -ErrorAction SilentlyContinue
+    if (-not $fi -or $fi.LastWriteTimeUtc -le $script:devScanRead) { return }
+    $script:devScanRead = $fi.LastWriteTimeUtc
+    $raw = ''
+    try { $raw = [System.IO.File]::ReadAllText($DEVSCAN_OUT, [System.Text.Encoding]::UTF8) } catch { return }
+    if (-not $raw) { return }
+    $items = @()
+    try { $items = @(ConvertFrom-Json -InputObject $raw) } catch { Log ('dev scan parse failed: ' + $_.Exception.Message); return }
     $sig = ($items | ForEach-Object {
       $_.serial + '|' + $_.label + '|' + $_.kind + '|' + [string]$_.online + '|' + [string]$_.checked + '|' + $_.status
     }) -join ';'
-    if ($sig -eq $script:devSig -and $script:devItems.Count -eq $items.Count) { return }
-    $script:devSig = $sig
-    $script:devItems = New-Object System.Collections.ArrayList
-    foreach ($it in $items) { [void]$script:devItems.Add($it) }
-    Rebuild-DevList
+    if ($sig -ne $script:devSig -or $script:devItems.Count -ne $items.Count) {
+      $script:devSig = $sig
+      $script:devItems = New-Object System.Collections.ArrayList
+      foreach ($it in $items) { [void]$script:devItems.Add($it) }
+      Rebuild-DevList
+    }
+    if ($script:devScanManual) {
+      $script:devScanManual = $false
+      $btnDevScan.Text = $UI.devScan; $btnDevScan.Enabled = $true; Style-UiButton $btnDevScan 'secondary'
+    }
   }
 
   $txtDevSearch.Add_TextChanged({ param($s, $e) Rebuild-DevList })
   $btnDevScan.Add_Click({
     param($s, $e)
     $s.Text = $UI.devScanning; $s.Enabled = $false; Style-UiButton $s 'disabled'; $form.Refresh()
-    try { Refresh-Devices } catch { Log ('scan devices failed: ' + $_.Exception.Message) }
+    $script:devScanManual = $true
+    try { Start-DevScan $true } catch { Log ('scan devices failed: ' + $_.Exception.Message) }
     $offDev = @($script:devItems | Where-Object { (-not $_.online) -and ($_.serial -match '^[0-9A-Za-z_.\-]+:\d+$') })
     if ($offDev.Count -gt 0 -and (Test-HostAlive ($offDev[0].serial -replace ':\d+$', ''))) {
       Start-PortScan ($offDev[0].serial -replace ':\d+$', '') 'scan'
-      return
     }
-    $s.Text = $UI.devScan; $s.Enabled = $true; Style-UiButton $s 'secondary'
-    Rebuild-DevList
   })
 
   $btnDevPair.Add_Click({
@@ -973,7 +1061,7 @@ try {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     while ($sw.Elapsed.TotalSeconds -lt 4) {
       Start-Sleep -Milliseconds 200
-      try { Update-Status } catch {}
+      try { [HubProcScan]::RefreshSync(); Update-Status $false } catch {}
       if (@($script:features | Where-Object { $_.running }).Count -eq 0) { break }
     }
   }
@@ -983,6 +1071,9 @@ try {
     try { $script:fast.Stop() } catch {}
     if ($script:portScan) {
       try { if ($script:portScan.proc -and -not $script:portScan.proc.HasExited) { $script:portScan.proc.Kill() } } catch {}
+    }
+    if ($script:devScanProc) {
+      try { if (-not $script:devScanProc.HasExited) { $script:devScanProc.Kill() } } catch {}
     }
     try { Stop-AllForExit } catch { Log ('exit stop error: ' + $_.Exception.Message) }
     $ni.Visible = $false
@@ -1023,34 +1114,38 @@ try {
     } catch { Log ('startup toggle failed: ' + $_.Exception.Message) }
   })
 
-  function Refresh-All {
-    Update-Status
-    $now = Get-Date
-    $busy = $false
-    foreach ($f in $script:features) {
-      if (-not $f.pending) { continue }
-      $want = ($f.pending -eq 'start')
-      $elapsed = 0
-      if ($f.pendAt) { $elapsed = ($now - $f.pendAt).TotalSeconds }
-      if ($f.running -eq $want) {
-        $f.pending = ''; $f.pendAt = $null
-        Log ('confirmed ' + $f.id + ' running=' + $f.running + ' in ' + [Math]::Round($elapsed, 1) + 's')
-      } elseif ($elapsed -ge $(if ($f.elevated) { 40 } else { 12 })) {
-        $f.pending = ''; $f.pendAt = $null
-        Log ('timeout ' + $f.id + ' running=' + $f.running)
-      } else { $busy = $true }
-    }
-    if ($script:fast) {
-      try {
-        if ($busy -and -not $script:fast.Enabled) { $script:fast.Start() }
-        elseif (-not $busy -and $script:fast.Enabled) { $script:fast.Stop() }
-      } catch {}
-    }
-    Update-Cards
-    $sig = ($script:features | ForEach-Object { $_.id + ':' + [string]$_.running }) -join '|'
-    if ($sig -ne $script:lastSig) { Build-Menu; $script:lastSig = $sig }
-    Update-Log
-    Update-TopPanel
+  $script:tickBusy = $false
+  function Refresh-All([bool]$quick = $false) {
+    if ($script:tickBusy) { return }
+    $script:tickBusy = $true
+    try {
+      Update-Status $true
+      $now = Get-Date
+      $busy = $false
+      foreach ($f in $script:features) {
+        if (-not $f.pending) { continue }
+        $want = ($f.pending -eq 'start')
+        $elapsed = 0
+        if ($f.pendAt) { $elapsed = ($now - $f.pendAt).TotalSeconds }
+        if ($f.running -eq $want) {
+          $f.pending = ''; $f.pendAt = $null
+          Log ('confirmed ' + $f.id + ' running=' + $f.running + ' in ' + [Math]::Round($elapsed, 1) + 's')
+        } elseif ($elapsed -ge $(if ($f.elevated) { 40 } else { 12 })) {
+          $f.pending = ''; $f.pendAt = $null
+          Log ('timeout ' + $f.id + ' running=' + $f.running)
+        } else { $busy = $true }
+      }
+      if ($script:fast) {
+        try {
+          if ($busy -and -not $script:fast.Enabled) { $script:fast.Start() }
+          elseif (-not $busy -and $script:fast.Enabled) { $script:fast.Stop() }
+        } catch {}
+      }
+      Update-Cards
+      $sig = ($script:features | ForEach-Object { $_.id + ':' + [string]$_.running }) -join '|'
+      if ($sig -ne $script:lastSig) { Build-Menu; $script:lastSig = $sig }
+      if (-not $quick) { Update-Log; Update-TopPanel }
+    } finally { $script:tickBusy = $false }
   }
   $btnRefresh.Add_Click({ param($sender, $e) Build-Nav; $script:lastSig = ''; Refresh-All; Select-Feature $script:selected })
 
@@ -1064,7 +1159,8 @@ try {
     if ($pick.Count -gt 0) { $script:selected = $pick[0] }
   }
   if (-not $script:selected -and $script:features.Count -gt 0) { $script:selected = $script:features[0] }
-  Update-Status
+  try { [HubProcScan]::RefreshSync() } catch {}
+  Update-Status $false
   Select-Feature $script:selected
   if ($DemoDevices) {
     [void]$script:devItems.Add([pscustomobject]@{ serial = '127.0.0.1:5555'; label = [string]$UI.emulator; kind = 'pc'; online = $true; checked = $true; status = '127.0.0.1:5555' + $UI.sep + $UI.online })
@@ -1072,7 +1168,8 @@ try {
     [void]$script:devItems.Add([pscustomobject]@{ serial = 'USB123456'; label = 'iPad_Air'; kind = 'phone'; online = $false; checked = $false; status = 'USB123456' + $UI.sep + $UI.offline })
     Rebuild-DevList
   } else {
-    try { Refresh-Devices } catch { Log ('initial device scan failed: ' + $_.Exception.Message) }
+    try { Remove-Item -LiteralPath $DEVSCAN_OUT -Force -ErrorAction SilentlyContinue } catch {}
+    try { Start-DevScan $true } catch { Log ('initial device scan failed: ' + $_.Exception.Message) }
   }
   Refresh-All
   $script:timer = New-Object System.Windows.Forms.Timer
@@ -1080,18 +1177,19 @@ try {
   $script:devTick = 0
   $script:timer.Add_Tick({
     param($sender, $e)
+    try { Apply-DevScan } catch { Log ('dev scan tick failed: ' + $_.Exception.Message) }
     try { Update-PortScan } catch { Log ('port scan tick failed: ' + $_.Exception.Message) }
     try { Refresh-All } catch { Log ('tick: ' + $_.Exception.Message) }
     $script:devTick++
     if ($script:devTick -ge 5 -and -not $DemoDevices) {
       $script:devTick = 0
-      try { Refresh-Devices } catch { Log ('auto scan devices failed: ' + $_.Exception.Message) }
+      try { Start-DevScan } catch { Log ('auto scan devices failed: ' + $_.Exception.Message) }
     }
   })
   $script:timer.Start()
   $script:fast = New-Object System.Windows.Forms.Timer
-  $script:fast.Interval = 250
-  $script:fast.Add_Tick({ param($sender, $e) try { Refresh-All } catch { Log ('fast tick: ' + $_.Exception.Message) } })
+  $script:fast.Interval = 600
+  $script:fast.Add_Tick({ param($sender, $e) try { Refresh-All $true } catch { Log ('fast tick: ' + $_.Exception.Message) } })
 
   if ($SelfShot -and $ShotPair) {
     $script:pairOpen = $true

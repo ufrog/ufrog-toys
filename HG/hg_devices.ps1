@@ -125,6 +125,12 @@ function HG-Scan-Devices {
   }
   $text0 = (HG-Run-Adb $Adb devices) -join "`n"
   $online = @(HG-Parse-Online $text0)
+  if ($online.Count -eq 0 -and (Get-Process -Name 'Androws' -ErrorAction SilentlyContinue)) {
+    # adb server can briefly return empty output while another client is busy.
+    Start-Sleep -Milliseconds 200
+    $text0 = (HG-Run-Adb $Adb devices) -join "`n"
+    $online = @(HG-Parse-Online $text0)
+  }
   $connected = $false
   foreach ($t in @(HG-Get-Targets $Adb $Base $Emu)) {
     if ($online -notcontains $t) { HG-Run-Adb $Adb connect $t | Out-Null; $connected = $true }
