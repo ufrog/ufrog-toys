@@ -708,8 +708,13 @@ try {
     $script:devScanManual = $true
     try { Start-DevScan $true } catch { Log ('scan devices failed: ' + $_.Exception.Message) }
     $offDev = @($script:devItems | Where-Object { (-not $_.online) -and ($_.serial -match '^[0-9A-Za-z_.\-]+:\d+$') })
-    if ($offDev.Count -gt 0 -and (Test-HostAlive ($offDev[0].serial -replace ':\d+$', ''))) {
-      Start-PortScan ($offDev[0].serial -replace ':\d+$', '') 'scan'
+    if ($offDev.Count -gt 0) {
+      $hostIp = $offDev[0].serial -replace ':\d+$', ''
+      # Loopback is the local Androws emulator: probing 30000-61000 here only
+      # picks up unrelated Windows services and leaves stale adb connections.
+      if ($hostIp -ne '127.0.0.1' -and $hostIp -ne 'localhost' -and (Test-HostAlive $hostIp)) {
+        Start-PortScan $hostIp 'scan'
+      }
     }
   })
 
