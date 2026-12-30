@@ -12,7 +12,6 @@ param([switch]$Once)
 # Landscape: ads show a portrait video with symmetric solid black side bars
 # (edge-bars) or a full-bleed video with an orange CTA button (edge-cta).
 $BASE = $PSScriptRoot
-$EMU = '127.0.0.1:5555'
 $ANDROWS_PROC = 'Androws'
 $DEVFILE = Join-Path $BASE 'devices.txt'
 $SELFILE = Join-Path $BASE 'selected.txt'
@@ -35,6 +34,8 @@ $ErrorActionPreference = 'SilentlyContinue'
 # text) as UTF-8, while PowerShell 5.1 decodes native command output with the
 # ANSI code page (GBK on zh-CN), which turns those messages into mojibake.
 try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}
+. (Join-Path $BASE 'hg_devices.ps1')
+$EMU = HG-Androws-Endpoint
 $script:devs = @{}
 $script:badSeen = @{}
 $script:connSeen = @{}

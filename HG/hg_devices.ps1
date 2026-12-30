@@ -41,8 +41,44 @@ function HG-Parse-Online([string]$text) {
   return @($r)
 }
 
-function HG-Get-Targets([string]$Adb, [string]$Base, [string]$Emu) {
+# Androws' adb proxy tries 127.0.0.1:5555 first. Hyper-V/WSL may reserve that
+# TCP port (bind fails with WSAEACCES), so Androws falls back to another local
+# port and logs "adb proxy server listening on port: N". Read the tail of the
+# latest Androws.log so discovery follows whatever port actually bound.
+function HG-Androws-Adb-Port {
+  $root = Join-Path $env:ProgramFiles 'Tencent\Androws\Application'
+  if (-not (Test-Path -LiteralPath $root)) { return 0 }
+  $dirs = @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTime -Descending)
+  foreach ($d in $dirs) {
+    $log = Join-Path $d.FullName 'logs\Androws.log'
+    if (-not (Test-Path -LiteralPath $log)) { continue }
+    try {
+      $fs = [System.IO.File]::Open($log, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+      try {
+        $len = $fs.Length
+        $take = [int][Math]::Max(1, [Math]::Min($len, 131072))
+        [void]$fs.Seek($len - $take, [System.IO.SeekOrigin]::Begin)
+        $buf = New-Object byte[] $take
+        [void]$fs.Read($buf, 0, $take)
+        $txt = [System.Text.Encoding]::UTF8.GetString($buf)
+        $ms = [regex]::Matches($txt, 'adb proxy server listening on port:\s*(\d+)')
+        if ($ms.Count -gt 0) { return [int]$ms[$ms.Count - 1].Groups[1].Value }
+      } finally { $fs.Dispose() }
+    } catch {}
+  }
+  return 0
+}
+
+function HG-Androws-Endpoint {
+  $p = HG-Androws-Adb-Port
+  if ($p -gt 0) { return '127.0.0.1:' + $p }
+  return '127.0.0.1:5555'
+}
+
+function HG-Get-Targets([string]$Adb, [string]$Base, [string]$Emu = '') {
   $t = New-Object System.Collections.ArrayList
+  if (-not $Emu) { $Emu = HG-Androws-Endpoint }
   if (Get-Process -Name 'Androws' -ErrorAction SilentlyContinue) { [void]$t.Add($Emu) }
   $devfile = Join-Path $Base 'devices.txt'
   if (Test-Path -LiteralPath $devfile) {
@@ -115,7 +151,21 @@ function HG-Pair-Device {
 }
 
 function HG-Scan-Devices {
-  param([string]$Adb, [string]$Base, [string[]]$Saved, $Labels, [string]$Emu = '127.0.0.1:5555')
+  param([string]$Adb, [string]$Base, [string[]]$Saved, $Labels, [string]$Emu = '')
+  if (-not $Emu) { $Emu = HG-Androws-Endpoint }
+  # Androws' local adb port can change when 5555 is reserved. Migrate stale
+  # loopback endpoints in selected.txt so both the Hub UI and hg_skip follow
+  # the current instance instead of keeping a dead 127.0.0.1:5555 selection.
+  $migrated = @()
+  foreach ($sv in @($Saved)) {
+    if ($sv -match '^127\.0\.0\.1:\d+$' -and $sv -ne $Emu) { $migrated += $Emu }
+    else { $migrated += $sv }
+  }
+  $migrated = @($migrated | Select-Object -Unique)
+  if (($migrated -join ',') -ne (@($Saved | Select-Object -Unique) -join ',')) {
+    try { HG-Write-Saved (Join-Path $Base 'selected.txt') $migrated } catch {}
+    $Saved = $migrated
+  }
   $items = New-Object System.Collections.ArrayList
   foreach ($s in @($Saved)) {
     [void]$items.Add([pscustomobject]@{
