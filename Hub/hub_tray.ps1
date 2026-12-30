@@ -448,11 +448,15 @@ try {
     Stop-PortScan
     if ($ip -notmatch '^[0-9A-Za-z_.\-]+$') { return }
     $out = Join-Path ([System.IO.Path]::GetTempPath()) ('ufrog_port_' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.txt')
-    $script:portScan = @{ proc = $null; out = $out; ip = $ip; mode = $mode; deadline = (Get-Date).AddSeconds(90); busy = $false }
+    if (-not $script:devAdb) { $script:devAdb = HG-Find-Adb }
+    $script:portScan = @{ proc = $null; out = $out; ip = $ip; mode = $mode; deadline = (Get-Date).AddSeconds(180); busy = $false }
     try {
       $psExe = Join-Path $PSHOME 'powershell.exe'
       $helper = Join-Path $HGDIR 'hg_find_port.ps1'
-      $script:portScan.proc = Start-Process -FilePath $psExe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $helper, '-Ip', $ip, '-Out', $out) -WindowStyle Hidden -PassThru
+      $argLine = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Quote-Arg $helper),
+        '-Ip', $ip, '-Out', (Quote-Arg $out), '-Adb', (Quote-Arg $script:devAdb),
+        '-Base', (Quote-Arg $HGDIR)) -join ' '
+      $script:portScan.proc = Start-Process -FilePath $psExe -ArgumentList $argLine -WindowStyle Hidden -PassThru
     } catch {
       Log ('port scan spawn failed: ' + $_.Exception.Message)
       $script:portScan = $null
@@ -472,12 +476,15 @@ try {
     if (-not $script:portScan) { return }
     $ps = $script:portScan
     if ($ps.busy) { return }
-    $done = $false; $ports = @()
+    $done = $false; $ports = @(); $linked = ''
     if (Test-Path -LiteralPath $ps.out) {
       $lines = @(Get-Content -LiteralPath $ps.out -ErrorAction SilentlyContinue)
       if ($lines -contains 'DONE') {
         $done = $true
-        foreach ($ln in $lines) { if ($ln -match '^OPEN (\d+)$') { $ports += [int]$Matches[1] } }
+        foreach ($ln in $lines) {
+          if ($ln -match '^OPEN (\d+)$') { $ports += [int]$Matches[1] }
+          elseif ($ln -match '^LINKED (\S+)$') { $linked = $Matches[1] }
+        }
       }
     }
     if (-not $done) {
@@ -488,18 +495,7 @@ try {
     }
     $ps.busy = $true
     try {
-      $linked = ''
-      if ($ports.Count -gt 0) {
-        if (-not $script:devAdb) { $script:devAdb = HG-Find-Adb }
-        foreach ($pt in $ports) {
-          $ep = $ps.ip + ':' + $pt
-          try {
-            if (HG-Connect-Endpoint $script:devAdb $ep) { $linked = $ep; break }
-          } catch { Log ('port connect failed ' + $ep + ': ' + $_.Exception.Message) }
-        }
-      }
       if ($linked) {
-        try { HG-Save-Endpoint $HGDIR $linked } catch { Log ('save endpoint failed: ' + $_.Exception.Message) }
         Log ('port linked: ' + $linked)
       } elseif ($ps.mode -eq 'pair') {
         Log ('port scan none, open ports=' + ($ports -join ','))
